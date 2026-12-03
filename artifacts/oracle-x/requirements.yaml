@@ -1,0 +1,14 @@
+packages:
+  "framer-motion": "For sleek page transitions, step animations, and gauge effects"
+  "clsx": "For conditional class names"
+  "tailwind-merge": "For conditional class names"
+
+images:
+  - path: "artifacts/oracle-x/public/images/bg-stadium.png"
+    description: "Dark, abstract, stylized football stadium at night, warm amber stadium lights, subtle data analytics grid overlay, dark slate background, premium editorial sports aesthetic"
+    aspect_ratio: "16:9"
+
+notes:
+  - "Import React Query hooks from @workspace/api-client-react"
+  - "App follows a 3-step wizard flow: League -> Teams -> Prediction"
+  - "Using Framer Motion for premium visual transitions"

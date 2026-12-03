@@ -1,0 +1,877 @@
+#!/usr/bin/env python3
+"""
+Oracle X Predictor v4 — World-Class Football Prediction Engine
+Unified pipeline: Dixon-Coles corrected Poisson + Attack/Defense Strength Ratios
++ Exponential Decay Form + H2H Blending + First-class Form Advantage
+"""
+import requests
+import pandas as pd
+import numpy as np
+import ssl
+import warnings
+from scipy.stats import poisson
+from io import StringIO
+from datetime import datetime
+
+warnings.filterwarnings("ignore")
+ssl._create_default_https_context = ssl._create_unverified_context
+
+
+class C:
+    HOME_ADVANTAGE = {
+        "england": 0.35, "championship": 0.38, "league1": 0.37,
+        "germany": 0.42, "italy": 0.31, "spain": 0.38,
+        "france": 0.34, "netherlands": 0.45, "turkey": 0.39,
+        "portugal": 0.40, "scotland": 0.37, "belgium": 0.36,
+        "ucl": 0.28, "uel": 0.30, "default": 0.35,
+    }
+    LEAGUE_XG = {
+        "england": 2.85, "championship": 2.62, "league1": 2.48,
+        "germany": 3.22, "italy": 2.76, "spain": 2.64,
+        "france": 2.58, "netherlands": 3.18, "turkey": 2.82,
+        "portugal": 2.68, "scotland": 2.92, "belgium": 2.74,
+        "ucl": 2.94, "uel": 2.86, "default": 2.70,
+    }
+    LEAGUE_OV15 = {
+        "england": 0.78, "championship": 0.72, "league1": 0.74,
+        "germany": 0.82, "italy": 0.72, "spain": 0.74,
+        "france": 0.72, "netherlands": 0.83, "turkey": 0.78,
+        "portugal": 0.76, "scotland": 0.75, "belgium": 0.78,
+        "default": 0.75,
+    }
+    MAX_GOALS = 7
+    MIN_XG = 0.35
+    MAX_XG_TOTAL = 4.2
+    # Exponential decay — newer games weighted more strongly
+    DECAY_RATE = 0.12
+    # Form multiplier table
+    FORM = {1.0: 1.20, 0.75: 1.13, 0.60: 1.07, 0.40: 1.00,
+            0.25: 0.91, 0.10: 0.83, 0.0: 0.78}
+    # Form advantage: team with ≥25% better momentum gets bonus multiplier
+    # Divisor=0.20 means full bonus activates at a 45% gap (threshold + divisor)
+    FORM_ADVANTAGE_THRESHOLD = 0.25
+    FORM_ADVANTAGE_SCALE = 1.30    # stronger multiplier
+    FORM_ADVANTAGE_DIVISOR = 0.20  # smaller divisor = more sensitive to realistic gaps
+    FORM_ADVANTAGE_PENALTY = 0.85  # penalty multiplier for the weak-form team
+    REST_BOOST = 1.05
+    REST_PENALTY = 0.93
+    CS_ATK_BOOST = 1.28
+    CS_DEF_BOOST = 0.78
+    SET_AVG = 0.25
+    ELITE_H = 0.80; STRONG_H = 0.70
+    ELITE_A = 0.70; STRONG_A = 0.60; WEAK_A = 0.40
+    TIGHT = 1.2; LEAKY = 1.6; DISASTER = 2.0
+    LOCK_T = 0.82; GOOD_T = 0.72
+    OV15_T = 0.72; OV25_T = 0.52; GG_T = 0.45
+    XG_PROXIMITY = 0.60
+    # Dixon-Coles rho — low-scoring scoreline correction strength
+    DC_RHO = 0.10
+    # H2H blend weight
+    H2H_BLEND = 0.18
+
+
+# Set-piece profiling (vulnerability/efficiency)
+class SP:
+    VULN = {
+        "liverpool": 0.41, "chelsea": 0.35, "west ham": 0.32,
+        "nott'm forest": 0.30, "leeds": 0.29, "burnley": 0.38,
+    }
+    EFF = {
+        "man united": 0.38, "arsenal": 0.35, "chelsea": 0.32,
+        "aston villa": 0.30, "lens": 0.31, "paris sg": 0.29,
+        "everton": 0.28, "brentford": 0.33,
+    }
+
+
+# ── REAL TEAM NAMES DIRECT FROM CSV ──────────────────────────────────────────
+LEAGUES = {
+    "england": {
+        "name": "Premier League", "csv": "E0.csv",
+        "teams": [
+            "Arsenal", "Aston Villa", "Bournemouth", "Brentford", "Brighton",
+            "Chelsea", "Crystal Palace", "Everton", "Fulham", "Liverpool",
+            "Man City", "Man United", "Newcastle", "Nott'm Forest", "Tottenham",
+            "West Ham", "Wolves", "Burnley", "Sunderland", "Leeds"
+        ]
+    },
+    "championship": {
+        "name": "Championship", "csv": "E1.csv",
+        "teams": [
+            "Sheffield United", "Sunderland", "Leeds", "Burnley", "West Brom",
+            "Norwich", "Middlesbrough", "Millwall", "Hull", "Coventry",
+            "Watford", "Stoke", "Bristol City", "Swansea", "Cardiff",
+            "Preston", "Blackburn", "Plymouth", "Oxford", "Wrexham"
+        ]
+    },
+    "germany": {
+        "name": "Bundesliga", "csv": "D1.csv",
+        "teams": [
+            "Bayern Munich", "Dortmund", "Leverkusen", "RB Leipzig",
+            "Ein Frankfurt", "Freiburg", "Union Berlin", "Wolfsburg",
+            "Mainz", "Stuttgart", "FC Koln", "Hoffenheim", "Werder Bremen",
+            "Augsburg", "Heidenheim", "M'gladbach", "St Pauli", "Hamburg"
+        ]
+    },
+    "italy": {
+        "name": "Serie A", "csv": "I1.csv",
+        "teams": [
+            "Juventus", "Inter", "Milan", "Napoli", "Roma", "Lazio",
+            "Atalanta", "Fiorentina", "Torino", "Bologna", "Udinese",
+            "Como", "Cagliari", "Parma", "Lecce", "Genoa", "Verona",
+            "Pisa", "Cremonese", "Sassuolo"
+        ]
+    },
+    "spain": {
+        "name": "La Liga", "csv": "SP1.csv",
+        "teams": [
+            "Real Madrid", "Barcelona", "Ath Madrid", "Sevilla",
+            "Sociedad", "Villarreal", "Ath Bilbao", "Valencia",
+            "Betis", "Osasuna", "Mallorca", "Girona", "Celta",
+            "Alaves", "Espanol", "Getafe", "Vallecano", "Oviedo",
+            "Levante", "Elche"
+        ]
+    },
+    "france": {
+        "name": "Ligue 1", "csv": "F1.csv",
+        "teams": [
+            "Paris SG", "Marseille", "Lyon", "Monaco", "Lille",
+            "Rennes", "Nice", "Nantes", "Angers", "Auxerre",
+            "Brest", "Lens", "Strasbourg", "Toulouse", "Le Havre",
+            "Paris FC", "Lorient", "Metz"
+        ]
+    },
+    "netherlands": {
+        "name": "Eredivisie", "csv": "N1.csv",
+        "teams": [
+            "Ajax", "PSV Eindhoven", "Feyenoord", "AZ Alkmaar",
+            "Utrecht", "Heracles", "Twente", "Heerenveen",
+            "Sparta Rotterdam", "Go Ahead Eagles", "NAC Breda",
+            "Nijmegen", "Groningen", "Zwolle", "Volendam"
+        ]
+    },
+    "turkey": {
+        "name": "Süper Lig", "csv": "T1.csv",
+        "teams": [
+            "Galatasaray", "Fenerbahce", "Besiktas", "Trabzonspor",
+            "Buyuksehyr", "Eyupspor", "Alanyaspor", "Antalyaspor",
+            "Kayserispor", "Rizespor", "Kasimpasa", "Konyaspor",
+            "Samsunspor", "Gaziantep", "Goztep"
+        ]
+    },
+    "portugal": {
+        "name": "Primeira Liga", "csv": "P1.csv",
+        "teams": [
+            "Benfica", "Porto", "Sp Lisbon", "Sp Braga",
+            "Guimaraes", "Santa Clara", "Estoril", "Casa Pia",
+            "Arouca", "Rio Ave", "Famalicao", "Gil Vicente",
+            "Moreirense", "Nacional", "Estrela", "Alverca", "AVS", "Tondela"
+        ]
+    },
+    "scotland": {
+        "name": "Scottish Premiership", "csv": "SC0.csv",
+        "teams": [
+            "Celtic", "Rangers", "Hearts", "Hibernian", "Aberdeen",
+             "Kilmarnock", "Dundee United", "Dundee", "Motherwell",
+            "St Mirren", "Livingston", "Falkirk"
+        ]
+    },
+    "belgium": {
+        "name": "Belgian Pro League", "csv": "B1.csv",
+        "teams": [
+            "Club Brugge", "Anderlecht", "Genk", "Gent",
+            "Antwerp", "St. Gilloise", "Cercle Brugge", "Standard",
+            "Charleroi", "Mechelen", "Westerlo", "Dender",
+            "St Truiden", "Oud-Heverlee Leuven"
+        ]
+    },
+    "ucl": {
+        "name": "Champions League", "csv": None,
+        "teams": [
+            "Real Madrid", "Barcelona", "Bayern Munich", "Man City",
+            "Liverpool", "Paris SG", "Juventus", "Inter", "Milan",
+            "Ath Madrid", "Dortmund", "Ajax", "Arsenal", "Chelsea",
+            "Napoli", "Porto", "Benfica", "PSV Eindhoven"
+        ]
+    },
+}
+
+TEAM_LEAGUE_MAP = {}
+for _lgk, _lgd in LEAGUES.items():
+    for _t in _lgd["teams"]:
+        TEAM_LEAGUE_MAP[_t.lower()] = _lgk
+
+
+def get_form_label(momentum: float) -> str:
+    if momentum >= 0.78: return "Excellent"
+    if momentum >= 0.60: return "Good"
+    if momentum >= 0.40: return "Average"
+    if momentum >= 0.20: return "Poor"
+    return "Very Poor"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+class OracleX:
+
+    def __init__(self):
+        self.base_url = "https://www.football-data.co.uk/mmz4281/2526/"
+        self._cache = {}
+        self.ucl_atmosphere = {
+            "liverpool": 1.08, "real madrid": 1.08, "barcelona": 1.06,
+            "dortmund": 1.06, "bayern munich": 1.07, "man city": 1.05,
+            "paris sg": 1.05,
+        }
+        self.derby_pairs = [
+            {"man united", "man city"}, {"liverpool", "everton"},
+            {"arsenal", "tottenham"}, {"milan", "inter"},
+            {"real madrid", "ath madrid"}, {"barcelona", "real madrid"},
+            {"galatasaray", "fenerbahce"}, {"ajax", "feyenoord"},
+            {"celtic", "rangers"}, {"roma", "lazio"},
+        ]
+
+    # ── DATA FETCH ────────────────────────────────────────────────────────────
+    def fetch(self, league: str):
+        if league in self._cache:
+            return self._cache[league]
+        if league not in LEAGUES or LEAGUES[league]["csv"] is None:
+            return None
+        try:
+            url = f"{self.base_url}{LEAGUES[league]['csv']}"
+            r = requests.get(url, timeout=15)
+            r.raise_for_status()
+            df = pd.read_csv(StringIO(r.text), on_bad_lines='skip')
+            df = df.dropna(subset=['FTHG', 'FTAG'])
+            df['FTHG'] = pd.to_numeric(df['FTHG'], errors='coerce')
+            df['FTAG'] = pd.to_numeric(df['FTAG'], errors='coerce')
+            df = df.dropna(subset=['FTHG', 'FTAG'])
+            df['Date'] = pd.to_datetime(df['Date'], dayfirst=True, errors='coerce')
+            result = df if len(df) >= 5 else None
+            self._cache[league] = result
+            return result
+        except Exception:
+            self._cache[league] = None
+            return None
+
+    def detect_league(self, team: str) -> str | None:
+        return TEAM_LEAGUE_MAP.get(team.lower())
+
+    def is_derby(self, home: str, away: str) -> bool:
+        return any({home.lower(), away.lower()} == d for d in self.derby_pairs)
+
+    # ── TEAM STATISTICS (exponential decay weighting) ─────────────────────────
+    def team_stats(self, df: pd.DataFrame, team: str, is_home: bool) -> dict:
+        t = team.lower()
+        all_m = df[(df['HomeTeam'].str.lower() == t) |
+                   (df['AwayTeam'].str.lower() == t)].copy()
+
+        if len(all_m) == 0:
+            return {
+                "found": False, "games": 0,
+                "scored_avg": 1.10, "conceded_avg": 1.10,
+                "venue_scored": 1.10, "venue_conceded": 1.10,
+                "venue_goal_pct": 0.60, "venue_pts_pct": 0.45,
+                "atk_strength": 1.0, "def_strength": 1.0,
+                "last3_scored": 1.10, "last3_conceded": 1.10,
+                "momentum": 0.45, "cs_streak": 0,
+                "drought": 0.50, "days_rest": 5,
+            }
+
+        all_m = all_m.sort_values('Date')
+        now = datetime.now()
+
+        # Exponential decay weight for each match
+        def decay_weight(date):
+            if pd.isna(date): return 0.5
+            days_ago = max((now - date).days, 1)
+            return np.exp(-C.DECAY_RATE * days_ago / 14)
+
+        last_date = all_m['Date'].dropna().max()
+        days_rest = max((now - last_date).days, 1) if pd.notna(last_date) else 5
+
+        # Venue-specific rows
+        venue_m = all_m[all_m['HomeTeam'].str.lower() == t] if is_home \
+            else all_m[all_m['AwayTeam'].str.lower() == t]
+
+        # League averages for strength ratios
+        lg_avg_scored = df['FTHG'].mean() if len(df) > 0 else 1.3
+        lg_avg_conceded = df['FTAG'].mean() if len(df) > 0 else 1.3
+
+        # Weighted stats over all recent games (up to last 10)
+        recent = all_m.tail(10).copy()
+        w_scored = w_conceded = w_total = 0.0
+        cs_streak = 0
+        drought_games = 0
+
+        for _, row in recent.iloc[::-1].iterrows():
+            ih = row['HomeTeam'].lower() == t
+            s = float(row['FTHG']) if ih else float(row['FTAG'])
+            c = float(row['FTAG']) if ih else float(row['FTHG'])
+            w = decay_weight(row['Date'])
+            w_scored += s * w
+            w_conceded += c * w
+            w_total += w
+            if c > 0: drought_games += 1
+
+        n = max(len(recent), 1)
+        scored_avg = (w_scored / w_total) if w_total > 0 else 1.1
+        conceded_avg = (w_conceded / w_total) if w_total > 0 else 1.1
+        drought = drought_games / n
+
+        # Clean sheet streak
+        cs_streak = 0
+        for _, row in recent.iloc[::-1].iterrows():
+            ih = row['HomeTeam'].lower() == t
+            c = float(row['FTAG']) if ih else float(row['FTHG'])
+            if c > 0: break
+            cs_streak += 1
+
+        # Last 3 for momentum (decay-weighted points)
+        last3 = recent.tail(3)
+        l3pts_w = l3pts_total = l3s = l3c = 0.0
+        for _, row in last3.iterrows():
+            ih = row['HomeTeam'].lower() == t
+            s = float(row['FTHG']) if ih else float(row['FTAG'])
+            c = float(row['FTAG']) if ih else float(row['FTHG'])
+            w = decay_weight(row['Date'])
+            l3s += s; l3c += c
+            if s > c: l3pts_w += 3 * w
+            elif s == c: l3pts_w += 1 * w
+            l3pts_total += 3 * w
+        n3 = max(len(last3), 1)
+        last3_scored = l3s / n3
+        last3_conceded = l3c / n3
+        momentum = (l3pts_w / l3pts_total) if l3pts_total > 0 else 0.45
+
+        # Venue-specific stats
+        if len(venue_m) == 0:
+            venue_scored = scored_avg
+            venue_conceded = conceded_avg
+            venue_goal_pct = 0.60
+            venue_pts_pct = 0.45
+        else:
+            vsc = vcon = vpts = vsg = vw = 0.0
+            for _, row in venue_m.tail(8).iterrows():
+                if is_home:
+                    s = float(row['FTHG']); c = float(row['FTAG'])
+                else:
+                    s = float(row['FTAG']); c = float(row['FTHG'])
+                w = decay_weight(row['Date'])
+                vsc += s * w; vcon += c * w; vw += w
+                if s > c: vpts += 3
+                elif s == c: vpts += 1
+                if s > 0: vsg += 1
+            nv = max(len(venue_m.tail(8)), 1)
+            venue_scored = (vsc / vw) if vw > 0 else scored_avg
+            venue_conceded = (vcon / vw) if vw > 0 else conceded_avg
+            venue_goal_pct = vsg / nv
+            venue_pts_pct = vpts / (nv * 3)
+
+        # Attack/defense strength ratio vs league average
+        atk_strength = scored_avg / max(lg_avg_scored, 0.5)
+        def_strength = conceded_avg / max(lg_avg_conceded, 0.5)
+
+        return {
+            "found": True, "games": n,
+            "scored_avg": scored_avg, "conceded_avg": conceded_avg,
+            "venue_scored": venue_scored, "venue_conceded": venue_conceded,
+            "venue_goal_pct": venue_goal_pct, "venue_pts_pct": venue_pts_pct,
+            "atk_strength": atk_strength, "def_strength": def_strength,
+            "last3_scored": last3_scored, "last3_conceded": last3_conceded,
+            "momentum": momentum, "cs_streak": cs_streak,
+            "drought": drought, "days_rest": days_rest,
+        }
+
+    # ── FORM HELPERS ──────────────────────────────────────────────────────────
+    def form_mult(self, momentum: float) -> float:
+        for t in sorted(C.FORM.keys(), reverse=True):
+            if momentum >= t:
+                return C.FORM[t]
+        return C.FORM[0.0]
+
+    def form_advantage_factor(self, hm: float, am: float) -> tuple[float, float]:
+        """
+        Form advantage multiplier. Now much more sensitive to realistic gaps.
+        e.g. 100% vs 68% (gap=0.32 > threshold=0.25) gives:
+          scale = min((0.32-0.25)/0.20, 1.0) = 0.35
+          bonus = 1.0 + 0.30 * 0.35 = 1.105  (10.5% boost for Monaco)
+          penalty for PSG = 0.85^0.35 = 0.944 (5.6% reduction)
+        Full bonus at gap ≥ 0.45 (25% threshold + 20% divisor).
+        """
+        gap = hm - am
+        if abs(gap) < C.FORM_ADVANTAGE_THRESHOLD:
+            return 1.0, 1.0
+        # How far beyond the threshold (0..1)
+        scale = min((abs(gap) - C.FORM_ADVANTAGE_THRESHOLD) / C.FORM_ADVANTAGE_DIVISOR, 1.0)
+        # Bonus for the dominant-form team
+        bonus = 1.0 + (C.FORM_ADVANTAGE_SCALE - 1.0) * scale
+        # Penalty for the weak-form team: interpolate from 1.0 down to FORM_ADVANTAGE_PENALTY
+        penalty = 1.0 - (1.0 - C.FORM_ADVANTAGE_PENALTY) * scale
+        if gap > 0:
+            # Home has better form
+            return bonus, penalty
+        else:
+            # Away has better form
+            return penalty, bonus
+
+    # ── DIXON-COLES CORRECTION ─────────────────────────────────────────────────
+    def dc_correction(self, h: int, a: int, h_xg: float, a_xg: float, rho: float) -> float:
+        """Tau function for Dixon-Coles low-score correction."""
+        if h == 0 and a == 0:
+            return 1.0 - h_xg * a_xg * rho
+        elif h == 1 and a == 0:
+            return 1.0 + a_xg * rho
+        elif h == 0 and a == 1:
+            return 1.0 + h_xg * rho
+        elif h == 1 and a == 1:
+            return 1.0 - rho
+        return 1.0
+
+    # ── COMPUTE xG LAMBDAS ────────────────────────────────────────────────────
+    def compute_lambda(self, hs, as_, league, is_ucl, is_cup, is_derby,
+                       is_leg2=False, h_needs=False, a_needs=False,
+                       h_def=False, a_def=False) -> tuple[float, float]:
+        if is_ucl:
+            hadv = C.HOME_ADVANTAGE["ucl"]
+        elif is_cup:
+            hadv = C.HOME_ADVANTAGE["default"] * 0.88
+        else:
+            hadv = C.HOME_ADVANTAGE.get(league, C.HOME_ADVANTAGE["default"])
+
+        blxg = C.LEAGUE_XG.get(league, C.LEAGUE_XG["default"])
+        home_boost = min(1.0 + hadv / (blxg / 2), 1.16)
+        away_boost = max(1.0 - (hadv * 0.65) / (blxg / 2), 0.88)
+
+        if is_derby:
+            home_boost *= 0.94; away_boost *= 0.94
+
+        def rest_f(d):
+            if d <= 2: return C.REST_PENALTY
+            if 5 <= d <= 9: return C.REST_BOOST
+            return 1.0
+
+        h_cs = a_cs = 1.0
+        if hs['cs_streak'] >= 2:
+            h_cs = C.CS_ATK_BOOST; a_cs = C.CS_DEF_BOOST
+        if as_['cs_streak'] >= 2:
+            a_cs = C.CS_ATK_BOOST; h_cs = C.CS_DEF_BOOST
+
+        h_drought_boost = 1.0 + as_['drought'] * 0.12
+        a_drought_boost = 1.0 + hs['drought'] * 0.12
+
+        hm = hs['momentum']; am = as_['momentum']
+        h_last3_w = 0.35 + (hm * 0.20)
+        a_last3_w = 0.35 + (am * 0.20)
+
+        # Attack/defense strength ratios — more analytically grounded than raw averages
+        # h_xg = home_attack * away_defense * league_home_avg
+        # a_xg = away_attack * home_defense * league_away_avg
+        lg_home_avg = blxg / 2.0
+        lg_away_avg = blxg / 2.2   # slight historical home advantage baseline
+
+        h_atk = hs.get('atk_strength', 1.0)
+        h_def = hs.get('def_strength', 1.0)
+        a_atk = as_.get('atk_strength', 1.0)
+        a_def = as_.get('def_strength', 1.0)
+
+        # Blend: 60% strength-based, 40% venue/last3-based
+        h_base_str = h_atk * a_def * lg_home_avg
+        a_base_str = a_atk * h_def * lg_away_avg
+        h_base_vn = (hs['venue_scored'] * (1 - h_last3_w) +
+                     hs['last3_scored'] * h_last3_w)
+        a_base_vn = (as_['venue_scored'] * (1 - a_last3_w) +
+                     as_['last3_scored'] * a_last3_w)
+
+        h_base = h_base_str * 0.60 + h_base_vn * 0.40
+        a_base = a_base_str * 0.60 + a_base_vn * 0.40
+
+        hfm = self.form_mult(hm)
+        afm = self.form_mult(am)
+        h_adv_mult, a_adv_mult = self.form_advantage_factor(hm, am)
+        hfm *= h_adv_mult
+        afm *= a_adv_mult
+
+        if is_leg2:
+            if h_needs: home_boost *= 1.13
+            if a_needs: away_boost *= 1.13
+            if h_def: home_boost *= 0.90
+            if a_def: away_boost *= 0.90
+
+        h_xg = h_base * home_boost * hfm * rest_f(hs['days_rest']) * h_cs * h_drought_boost
+        a_xg = a_base * away_boost * afm * rest_f(as_['days_rest']) * a_cs * a_drought_boost
+
+        h_xg = max(min(h_xg, C.MAX_GOALS), C.MIN_XG)
+        a_xg = max(min(a_xg, C.MAX_GOALS), C.MIN_XG)
+        return h_xg, a_xg
+
+    # ── VENUE TIEBREAKER ──────────────────────────────────────────────────────
+    def venue_tiebreaker(self, hs, as_, h_xg, a_xg, home, away) -> tuple[float, float, list]:
+        notes = []; raw_adv = 0.0
+        hgp = hs['venue_goal_pct'] * 100
+        agp = as_['venue_goal_pct'] * 100
+        if hs['venue_goal_pct'] >= C.ELITE_H:
+            raw_adv += 0.09; notes.append(f"{home} elite home attack ({hgp:.0f}% scoring)")
+        elif hs['venue_goal_pct'] >= C.STRONG_H:
+            raw_adv += 0.05; notes.append(f"{home} strong home attack ({hgp:.0f}% scoring)")
+        elif hs['venue_goal_pct'] < 0.50:
+            raw_adv -= 0.06; notes.append(f"{home} weak home attack ({hgp:.0f}% scoring)")
+        if as_['venue_goal_pct'] >= C.ELITE_A:
+            raw_adv -= 0.10; notes.append(f"{away} elite away attack ({agp:.0f}% scoring)")
+        elif as_['venue_goal_pct'] >= C.STRONG_A:
+            raw_adv -= 0.06; notes.append(f"{away} strong away attack ({agp:.0f}% scoring)")
+        elif as_['venue_goal_pct'] < C.WEAK_A:
+            raw_adv += 0.08; notes.append(f"{away} weak away attack ({agp:.0f}% scoring)")
+        if hs['venue_conceded'] < C.TIGHT:
+            raw_adv += 0.07; notes.append(f"{home} tight home defence ({hs['venue_conceded']:.1f} conceded)")
+        elif hs['venue_conceded'] > C.DISASTER:
+            raw_adv -= 0.13; notes.append(f"{home} disaster home defence ({hs['venue_conceded']:.1f} conceded)")
+        elif hs['venue_conceded'] > C.LEAKY:
+            raw_adv -= 0.07; notes.append(f"{home} leaky home defence ({hs['venue_conceded']:.1f} conceded)")
+        if as_['venue_conceded'] < C.TIGHT:
+            raw_adv -= 0.09; notes.append(f"{away} tight away defence ({as_['venue_conceded']:.1f} conceded)")
+        elif as_['venue_conceded'] > C.DISASTER:
+            raw_adv += 0.14; notes.append(f"{away} disaster away defence ({as_['venue_conceded']:.1f} conceded)")
+        elif as_['venue_conceded'] > C.LEAKY:
+            raw_adv += 0.07; notes.append(f"{away} leaky away defence ({as_['venue_conceded']:.1f} conceded)")
+        xg_diff = abs(h_xg - a_xg)
+        tb_weight = max(1.0 - (xg_diff / C.XG_PROXIMITY) * 0.7, 0.30)
+        adv = raw_adv * tb_weight
+        return adv, raw_adv, notes
+
+    # ── SET PIECES ────────────────────────────────────────────────────────────
+    def set_piece(self, h_xg, a_xg, home, away) -> tuple[float, float, list]:
+        notes = []; avg = C.SET_AVG
+        hv = SP.VULN.get(home.lower(), 0); av = SP.VULN.get(away.lower(), 0)
+        he = SP.EFF.get(home.lower(), 0); ae = SP.EFF.get(away.lower(), 0)
+        if av > avg:
+            b = min((av - avg) * 0.8, 0.14); h_xg *= (1 + b)
+            notes.append(f"{away[:10]} set piece vulnerability +{b*100:.0f}%")
+        if hv > avg:
+            b = min((hv - avg) * 0.8, 0.14); a_xg *= (1 + b)
+            notes.append(f"{home[:10]} set piece vulnerability +{b*100:.0f}%")
+        if he > avg:
+            b = min((he - avg) * 0.9, 0.14); h_xg *= (1 + b)
+            notes.append(f"{home[:10]} set piece efficiency +{b*100:.0f}%")
+        if ae > avg:
+            b = min((ae - avg) * 0.9, 0.14); a_xg *= (1 + b)
+            notes.append(f"{away[:10]} set piece efficiency +{b*100:.0f}%")
+        return h_xg, a_xg, notes
+
+    def apply_tiebreaker_to_xg(self, h_xg, a_xg, adv, home, away) -> tuple[float, float, list]:
+        notes = []; xg_diff = h_xg - a_xg
+        if adv > 0.03:
+            h_xg = h_xg * (1.0 + adv * 1.8)
+            a_xg = a_xg * max(1.0 - adv * 0.9, 0.45)
+            notes.append(f"Tiebreaker favours {home} (+{adv*180:.1f}% xG)")
+        elif adv < -0.03:
+            ab = abs(adv)
+            a_xg = a_xg * (1.0 + ab * 1.8)
+            h_xg = h_xg * max(1.0 - ab * 0.9, 0.45)
+            notes.append(f"Tiebreaker favours {away} (+{ab*180:.1f}% xG)")
+            if h_xg > a_xg and xg_diff > 0.40:
+                correction = min(xg_diff * 0.25, 0.35)
+                h_xg = h_xg * (1.0 - correction * 0.5)
+                a_xg = a_xg * (1.0 + correction * 0.5)
+                notes.append(f"Gap correction applied")
+        h_xg = max(min(h_xg, C.MAX_GOALS), C.MIN_XG)
+        a_xg = max(min(a_xg, C.MAX_GOALS), C.MIN_XG)
+        return h_xg, a_xg, notes
+
+    # ── DIXON-COLES CORRECTED PROBABILITY MATRIX ──────────────────────────────
+    def build_matrix(self, h_xg, a_xg):
+        mg = C.MAX_GOALS
+        mat = np.zeros((mg + 1, mg + 1))
+        for h in range(mg + 1):
+            for a in range(mg + 1):
+                raw = poisson.pmf(h, h_xg) * poisson.pmf(a, a_xg)
+                tau = self.dc_correction(h, a, h_xg, a_xg, C.DC_RHO)
+                mat[h, a] = raw * tau
+        mat = np.clip(mat, 0, None)
+        mat /= mat.sum()
+        hw = float(np.sum(np.tril(mat, -1)))
+        dr = float(np.trace(mat))
+        aw = float(np.sum(np.triu(mat, 1)))
+        return mat, hw, dr, aw, mg
+
+    # ── MARKETS ───────────────────────────────────────────────────────────────
+    def compute_markets(self, mat, mg, adv, lg_ov15, home, away, h2h) -> dict:
+        hw = float(np.sum(np.tril(mat, -1)))
+        dr = float(np.trace(mat))
+        aw = float(np.sum(np.triu(mat, 1)))
+
+        # H2H blend — if we have real H2H data, nudge probabilities
+        if h2h['games'] >= 3:
+            blend = C.H2H_BLEND
+            hw = hw * (1 - blend) + h2h['hw'] * blend
+            dr = dr * (1 - blend) + h2h['dr'] * blend
+            aw = aw * (1 - blend) + h2h['aw'] * blend
+            total = hw + dr + aw
+            if total > 0: hw /= total; dr /= total; aw /= total
+
+        dc_h = hw + dr; dc_a = aw + dr
+        if adv > 0.03:
+            dc_label = f"Home/Draw (+{adv*100:.1f}% venue)"; dc_prob = dc_h
+        elif adv < -0.03:
+            dc_label = f"Away/Draw (+{abs(adv)*100:.1f}% venue)"; dc_prob = dc_a
+        else:
+            if dc_h >= dc_a: dc_label, dc_prob = "Home/Draw", dc_h
+            else: dc_label, dc_prob = "Away/Draw", dc_a
+
+        gg_prob = float(sum(mat[i, j] for i in range(1, mg+1) for j in range(1, mg+1)))
+        is_gg = "YES" if gg_prob > C.GG_T else "NO"
+
+        ov15_raw = 1.0 - float(mat[0,0] + (mat[0,1] if mg>=1 else 0) + (mat[1,0] if mg>=1 else 0))
+        ov15_prob = min(max(ov15_raw, lg_ov15 * 0.84), 0.95)
+        is_ov15 = "YES" if ov15_prob >= C.OV15_T else "NO"
+
+        ov25_prob = 1.0 - float(sum(mat[i,j] for i in range(3) for j in range(3)
+                                     if i <= mg and j <= mg and i+j <= 2))
+        is_ov25 = "YES" if ov25_prob > C.OV25_T else "NO"
+
+        scores = []
+        for h in range(mg + 1):
+            for a in range(mg + 1):
+                p = float(mat[h, a])
+                if p <= 0.0005: continue
+                if adv > 0.03:
+                    if h > a: p *= (1.0 + adv * 4.0)
+                    elif a > h: p *= max(1.0 - adv * 2.5, 0.05)
+                elif adv < -0.03:
+                    ab = abs(adv)
+                    if a > h: p *= (1.0 + ab * 4.0)
+                    elif h > a: p *= max(1.0 - ab * 2.5, 0.05)
+                scores.append(((h, a), p))
+
+        total = sum(p for _, p in scores)
+        if total > 0: scores = [(sc, p/total) for sc, p in scores]
+        scores.sort(key=lambda x: x[1], reverse=True)
+        top_sc = scores[0][0] if scores else (1, 1)
+        top3 = scores[:3] if len(scores) >= 3 else scores
+
+        return {
+            "hw": hw, "dr": dr, "aw": aw,
+            "dc_label": dc_label, "dc_prob": dc_prob,
+            "is_gg": is_gg, "gg_prob": gg_prob,
+            "is_ov15": is_ov15, "ov15_prob": ov15_prob,
+            "is_ov25": is_ov25, "ov25_prob": ov25_prob,
+            "top_sc": top_sc, "top3": top3,
+        }
+
+    # ── CONFLICT FLAGS ────────────────────────────────────────────────────────
+    def conflict_flags(self, hs, as_, h2h, is_derby, home, away, h_xg, a_xg) -> list:
+        cf = []
+        hm = hs['momentum']; am = as_['momentum']
+
+        if hs['cs_streak'] >= 2: cf.append(f"{home} {hs['cs_streak']}-game clean sheet streak")
+        if as_['cs_streak'] >= 2: cf.append(f"{away} {as_['cs_streak']}-game clean sheet streak")
+        if hs['days_rest'] <= 2: cf.append(f"{home} only {hs['days_rest']}d rest")
+        if as_['days_rest'] <= 2: cf.append(f"{away} only {as_['days_rest']}d rest")
+        if hm < 0.20: cf.append(f"{home} very poor form")
+        if am < 0.20: cf.append(f"{away} very poor form")
+        if hs['venue_conceded'] < 0.7 and as_['venue_conceded'] < 0.7:
+            cf.append("Both defences elite")
+        if h2h['games'] >= 3 and h2h['avg_goals'] < 1.6:
+            cf.append("Low-scoring H2H history")
+        if is_derby: cf.append("Derby match")
+
+        # Form mismatch — away team clearly in better form than home team
+        # but structural model still favours home. Flag this tension.
+        form_gap = am - hm  # positive = away has better form
+        if form_gap >= C.FORM_ADVANTAGE_THRESHOLD and a_xg > h_xg * 0.55:
+            cf.append(f"{away} in significantly better form ({am*100:.0f}% vs {hm*100:.0f}%)")
+
+        # Structural mismatch — home xG dominates but home is in poor form
+        if h_xg > a_xg * 1.4 and hm < 0.40:
+            cf.append(f"{home} structural favourite but poor recent form")
+
+        return cf
+
+    # ── RATING ────────────────────────────────────────────────────────────────
+    def rating(self, ov15_prob, dc_prob, cf, is_derby, thin) -> tuple[str, str, str, list]:
+        wl = list(cf)
+        if thin:
+            wl.append("Limited data — prediction uses estimates")
+            cap = "GOOD"
+        else:
+            cap = "LOCK"
+
+        combined = (ov15_prob * 0.45) + (dc_prob * 0.55)
+        if len(cf) >= 3: return "TRAP", "🚨", "Conflicting signals", wl
+        if len(cf) >= 2:
+            if combined >= C.GOOD_T: return "RISKY", "⚠️", "Conflicts present", wl
+            return "RISKY", "⚠️", "Multiple conflicts", wl
+        if combined >= C.LOCK_T:
+            r = cap
+            return r, ("🔒" if r == "LOCK" else "💪"), "Strong signal", wl
+        elif combined >= C.GOOD_T:
+            return "GOOD", "💪", "Good signal", wl
+        elif combined >= 0.58:
+            return "RISKY", "⚠️", "Moderate signal", wl
+        else:
+            return "RISKY", "⚠️", "Weak signal", wl
+
+    # ── H2H STATS ─────────────────────────────────────────────────────────────
+    def h2h_stats(self, df, home, away) -> dict:
+        th, ta = home.lower(), away.lower()
+        m = df[((df['HomeTeam'].str.lower() == th) & (df['AwayTeam'].str.lower() == ta)) |
+               ((df['HomeTeam'].str.lower() == ta) & (df['AwayTeam'].str.lower() == th))].tail(6)
+        if m.empty:
+            return {"hw": 0.33, "dr": 0.27, "aw": 0.40, "games": 0, "avg_goals": 2.5, "gg": 0.50, "ov25": 0.45}
+        hw = dr = aw = tg = gg = o25 = 0
+        for _, r in m.iterrows():
+            ih = r['HomeTeam'].lower() == th
+            hg = float(r['FTHG']) if ih else float(r['FTAG'])
+            ag = float(r['FTAG']) if ih else float(r['FTHG'])
+            tg += hg + ag
+            if hg > ag: hw += 1
+            elif hg == ag: dr += 1
+            else: aw += 1
+            if hg > 0 and ag > 0: gg += 1
+            if hg + ag > 2: o25 += 1
+        n = len(m)
+        return {"hw": hw/n, "dr": dr/n, "aw": aw/n, "games": n,
+                "avg_goals": tg/n, "gg": gg/n, "ov25": o25/n}
+
+    # ── MAIN ANALYSIS ─────────────────────────────────────────────────────────
+    def analyze(self, league: str, home: str, away: str, mode: str = 'normal',
+                ucl_leg=None, flh=0, fla=0) -> dict | None:
+
+        if mode == 'normal' and self.is_derby(home, away):
+            mode = 'derby'
+
+        is_ucl = league in ['ucl', 'europe', 'uel', 'uecl']
+        is_leg2 = ucl_leg == 2
+        is_cup = mode == 'cup'
+        is_derby_m = mode == 'derby'
+
+        if is_ucl:
+            hl = self.detect_league(home) or "england"
+            al = self.detect_league(away) or "england"
+            dfh = self.fetch(hl) or self.fetch("england")
+            dfa = self.fetch(al) or self.fetch("england")
+            if dfh is None or dfa is None: return None
+            hs = self.team_stats(dfh, home, True)
+            as_ = self.team_stats(dfa, away, False)
+            lg_ov15 = 0.76; lfs = "ucl"
+            h2h = self.h2h_stats(dfh, home, away)
+            if h2h['games'] == 0: h2h = self.h2h_stats(dfa, home, away)
+        else:
+            df = self.fetch(league)
+            if df is None: return None
+            hs = self.team_stats(df, home, True)
+            as_ = self.team_stats(df, away, False)
+            lg_ov15 = C.LEAGUE_OV15.get(league, C.LEAGUE_OV15["default"])
+            lfs = league
+            h2h = self.h2h_stats(df, home, away)
+
+        thin = (hs['games'] < 3 or as_['games'] < 3)
+
+        hn2g = an2g = hdef_flag = adef_flag = False
+        if is_ucl and is_leg2:
+            d = flh - fla
+            if d > 1: hdef_flag = True; an2g = True
+            elif d == 1: an2g = True
+            elif d == 0: hn2g = an2g = True
+            elif d == -1: hn2g = True
+            else: hn2g = True; adef_flag = True
+
+        # STEP 1 — compute xG lambdas
+        h_xg, a_xg = self.compute_lambda(
+            hs, as_, lfs, is_ucl, is_cup, is_derby_m,
+            is_leg2, hn2g, an2g, hdef_flag, adef_flag)
+
+        all_notes = []
+
+        # STEP 2 — venue tiebreaker
+        adv, raw_adv, vnotes = self.venue_tiebreaker(hs, as_, h_xg, a_xg, home, away)
+        all_notes.extend(vnotes)
+
+        # STEP 3 — set pieces
+        h_xg, a_xg, spnotes = self.set_piece(h_xg, a_xg, home, away)
+        all_notes.extend(spnotes)
+
+        # cap total xG
+        total_xg = h_xg + a_xg
+        if total_xg > C.MAX_XG_TOTAL:
+            s = C.MAX_XG_TOTAL / total_xg
+            h_xg *= s; a_xg *= s
+
+        # UCL atmosphere
+        if is_ucl:
+            ha = self.ucl_atmosphere.get(home.lower(), 1.02)
+            h_xg *= ha; a_xg *= 1.02
+
+        # STEP 4 — apply tiebreaker to xG
+        h_xg, a_xg, tnotes = self.apply_tiebreaker_to_xg(h_xg, a_xg, adv, home, away)
+        all_notes.extend(tnotes)
+
+        h_xg = max(min(h_xg, C.MAX_GOALS), C.MIN_XG)
+        a_xg = max(min(a_xg, C.MAX_GOALS), C.MIN_XG)
+
+        # STEP 5 — Dixon-Coles corrected probability matrix
+        mat, hw, dr, aw, mg = self.build_matrix(h_xg, a_xg)
+
+        # STEP 6 — markets (with H2H blend)
+        mk = self.compute_markets(mat, mg, adv, lg_ov15, home, away, h2h)
+
+        # STEP 7 — conflict flags
+        cf = self.conflict_flags(hs, as_, h2h, is_derby_m, home, away, h_xg, a_xg)
+
+        # STEP 8 — rating
+        rat, remoji, rreason, wl = self.rating(mk['ov15_prob'], mk['dc_prob'], cf, is_derby_m, thin)
+
+        # Story
+        sp = []
+        hm = hs['momentum']; am = as_['momentum']
+        gap = hm - am
+        if gap >= C.FORM_ADVANTAGE_THRESHOLD:
+            sp.append(f"{home} has significant form advantage ({hm*100:.0f}% vs {am*100:.0f}%)")
+        elif -gap >= C.FORM_ADVANTAGE_THRESHOLD:
+            sp.append(f"{away} has significant form advantage ({am*100:.0f}% vs {hm*100:.0f}%)")
+        if adv > 0.10: sp.append(f"{home} dominates venue")
+        elif adv > 0.03: sp.append(f"{home} edges venue")
+        elif adv < -0.10: sp.append(f"{away} dominates venue")
+        elif adv < -0.03: sp.append(f"{away} edges venue")
+        if h_xg > 1.9: sp.append(f"{home} firing at home")
+        elif h_xg < 0.9: sp.append(f"{home} struggles at home")
+        if a_xg > 1.5: sp.append(f"{away} dangerous away")
+        elif a_xg < 0.7: sp.append(f"{away} toothless away")
+        ot = mk['top_sc'][0] + mk['top_sc'][1]
+        if ot >= 4: sp.append("Goal fest expected")
+        elif ot >= 3: sp.append("Goals expected")
+        elif ot == 0: sp.append("Tight tactical game")
+        if not sp: sp.append("Evenly matched")
+        story = ". ".join(sp[:4])
+
+        top3_out = [{"score": f"{sc[0]}-{sc[1]}", "prob": round(p, 4)}
+                    for sc, p in mk['top3']]
+
+        return {
+            "game": f"{home} vs {away}",
+            "rating": rat,
+            "emoji": remoji,
+            "dc": mk['dc_label'],
+            "dc_prob": round(mk['dc_prob'], 4),
+            "ov15": mk['is_ov15'],
+            "ov15_prob": round(mk['ov15_prob'], 4),
+            "ov25": mk['is_ov25'],
+            "gg": mk['is_gg'],
+            "gg_prob": round(mk['gg_prob'], 4),
+            "story": story,
+            "warnings": wl,
+            "score": f"{mk['top_sc'][0]}-{mk['top_sc'][1]}",
+            "tiebreaker": round(adv, 4),
+            "h_xg": round(h_xg, 3),
+            "a_xg": round(a_xg, 3),
+            "hw": round(mk['hw'], 4),
+            "dr": round(mk['dr'], 4),
+            "aw": round(mk['aw'], 4),
+            "home_momentum": round(hm, 3),
+            "away_momentum": round(am, 3),
+            "home_form_label": get_form_label(hm),
+            "away_form_label": get_form_label(am),
+            "top3": top3_out,
+            "thin": thin,
+        }
+
+
+# Singleton for backward compatibility with run_predict.py
+oracle = OracleX()
