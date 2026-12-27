@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
-import { useBetSlip } from "@/context/BetSlipContext";
+import { usePickCard } from "@/context/PickCardContext";
 import { toPng } from "html-to-image";
 
 interface PredictionCardProps {
@@ -110,7 +110,7 @@ function ScoreTile({
 }
 
 export function PredictionCard({ data, homeName, awayName, league }: PredictionCardProps) {
-  const { addPick, removePick, hasPick, openSlip } = useBetSlip();
+  const { addPick, removePick, hasPick, openCard } = usePickCard();
   const pickId = `${league}-${homeName}-${awayName}`;
   const inSlip = hasPick(pickId);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -118,7 +118,7 @@ export function PredictionCard({ data, homeName, awayName, league }: PredictionC
   const [copied, setCopied] = useState(false);
 
 
-  const handleSlip = () => {
+  const handleCard = () => {
     if (inSlip) {
       removePick(pickId);
     } else {
@@ -131,7 +131,7 @@ export function PredictionCard({ data, homeName, awayName, league }: PredictionC
         warnings: data.warnings || [],
         hw: data.hw, dr: data.dr, aw: data.aw,
       });
-      openSlip();
+      openCard();
     }
   };
 
@@ -279,7 +279,7 @@ export function PredictionCard({ data, homeName, awayName, league }: PredictionC
                 {sharing ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving…</> : <><Download className="w-3.5 h-3.5" /> Save</>}
               </motion.button>
               <motion.button
-                onClick={handleSlip}
+                onClick={handleCard}
                 whileTap={{ scale: 0.95 }}
                 className={cn(
                   "flex items-center gap-1 px-2 py-1.5 rounded-lg font-semibold text-[10px] sm:text-xs border transition-all duration-200",
@@ -288,7 +288,7 @@ export function PredictionCard({ data, homeName, awayName, league }: PredictionC
                     : "bg-white/5 text-white border-white/10 hover:bg-white/8 hover:border-white/20"
                 )}
               >
-                {inSlip ? <><Check className="w-3.5 h-3.5" /> In Slip</> : <><Plus className="w-3.5 h-3.5" /> Slip</>}
+                {inSlip ? <><Check className="w-3.5 h-3.5" /> In Card</> : <><Plus className="w-3.5 h-3.5" /> Card</>}
               </motion.button>
             </div>
           </div>

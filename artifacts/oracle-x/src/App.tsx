@@ -6,8 +6,8 @@ import NotFound from "@/pages/not-found";
 import Home from "@/pages/Home";
 import LandingPage from "@/pages/LandingPage";
 import { AuthProvider } from "@/context/AuthContext";
-import { BetSlipProvider } from "@/context/BetSlipContext";
-import { BetSlipDrawer } from "@/components/BetSlipDrawer";
+import { PickCardProvider } from "@/context/PickCardContext";
+import { PickCardDrawer } from "@/components/PickCardDrawer";
 import { ThemeProvider } from "@/context/ThemeContext";
 
 const queryClient = new QueryClient({
@@ -30,13 +30,13 @@ function App() {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <AuthProvider>
-            <BetSlipProvider>
+            <PickCardProvider>
               <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
                 <Router />
-                <BetSlipDrawer />
+                <PickCardDrawer />
               </WouterRouter>
               <Toaster />
-            </BetSlipProvider>
+            </PickCardProvider>
           </AuthProvider>
         </TooltipProvider>
       </QueryClientProvider>

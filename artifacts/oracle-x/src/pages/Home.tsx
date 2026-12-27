@@ -15,7 +15,7 @@ import { TodayMatches } from '@/components/TodayMatches';
 import { useTheme } from '@/context/ThemeContext';
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
-import { useBetSlip } from "@/context/BetSlipContext";
+import { usePickCard } from "@/context/PickCardContext";
 import { OracleLogoIcon } from "@/components/OracleLogo";
 
 type Mode = "normal" | "simulation";
@@ -44,7 +44,7 @@ export default function Home() {
 
   const { theme, toggle } = useTheme();
   const { user, logout } = useAuth();
-  const { picks, openSlip } = useBetSlip();
+  const { picks, openCard } = usePickCard();
 
 
   const { data: leaguesData, isLoading: loadingLeagues, isError: errorLeagues } = useGetLeagues();
@@ -202,11 +202,11 @@ export default function Home() {
               {theme === 'cream' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
             </button>
             <button
-              onClick={openSlip}
+              onClick={openCard}
               className="relative flex items-center gap-2 px-4 py-2 bg-white/5 hover:bg-white/8 border border-white/10 rounded-xl text-sm font-semibold text-white transition-colors"
             >
               <TrendingUp className="w-4 h-4 text-primary" />
-              <span className="hidden sm:block">Bet Slip</span>
+              <span className="hidden sm:block">Pick Card</span>
               {picks.length > 0 && (
                 <span className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-primary text-primary-foreground text-[10px] font-bold rounded-full flex items-center justify-center">
                   {picks.length}

@@ -1,14 +1,14 @@
 import React from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Trash2, ShieldCheck, AlertTriangle, Zap, Trophy, TrendingUp, BarChart3 } from "lucide-react";
-import { useBetSlip, SlipPick } from "@/context/BetSlipContext";
+import { usePickCard, MatchPick } from "@/context/PickCardContext";
 import { cn } from "@/lib/utils";
 
 const ratingIcon = {
-  LOCK:  { Icon: ShieldCheck, color: "text-emerald-400" },
-  GOOD:  { Icon: Trophy,      color: "text-amber-400"   },
-  RISKY: { Icon: Zap,         color: "text-orange-300" },
-  TRAP:  { Icon: AlertTriangle,color: "text-red-300"   },
+  LOCK:  { Icon: ShieldCheck, color: "text-emerald-400", label: "Strong signal" },
+  GOOD:  { Icon: Trophy,      color: "text-amber-400",   label: "Good signal" },
+  RISKY: { Icon: Zap,         color: "text-orange-300", label: "Caution" },
+  TRAP:  { Icon: AlertTriangle,color: "text-rose-300",   label: "Long shot" },
 };
 
 function SlipCard({ pick, onRemove }: { pick: SlipPick; onRemove: () => void }) {
@@ -42,7 +42,7 @@ function SlipCard({ pick, onRemove }: { pick: SlipPick; onRemove: () => void }) 
 
       {pick.rating === "TRAP" && (
         <div className="mt-2 text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-1.5">
-          ⚠ Trap — consider removing from accumulator
+          ⚠ Long shot — consider removing from collection
         </div>
       )}
     </div>
@@ -59,16 +59,16 @@ function SlipAnalysis({ picks }: { picks: SlipPick[] }) {
 
   let slipRating = "GOOD";
   let ratingColor = "text-amber-400";
-  let ratingNote  = "Decent accumulator";
+  let ratingNote  = "Decent collection";
   if (trapCount > 0) {
     slipRating = "TRAP"; ratingColor = "text-rose-400";
-    ratingNote = `${trapCount} trap${trapCount > 1 ? "s" : ""} detected — high risk`;
+    ratingNote = `${trapCount} long shot${trapCount > 1 ? "s" : ""} detected — higher risk`;
   } else if (riskyCount >= picks.length / 2) {
     slipRating = "RISKY"; ratingColor = "text-orange-300";
-    ratingNote = "Too many risky picks";
+    ratingNote = "Too many cautious picks";
   } else if (lockCount === picks.length) {
     slipRating = "LOCK"; ratingColor = "text-emerald-400";
-    ratingNote = "All locks — strong slip";
+    ratingNote = "All strong — solid collection";
   }
 
   return (
@@ -82,7 +82,7 @@ function SlipAnalysis({ picks }: { picks: SlipPick[] }) {
         <div className="bg-white/4 rounded-xl p-3 text-center">
           <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Combined</p>
           <p className="text-white font-bold text-xl">{(combined * 100).toFixed(1)}%</p>
-          <p className="text-slate-600 text-[10px] mt-0.5">Acca prob</p>
+          <p className="text-slate-600 text-[10px] mt-0.5">Combined prob</p>
         </div>
         <div className="bg-white/4 rounded-xl p-3 text-center">
           <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Slip Rating</p>
@@ -104,8 +104,8 @@ function SlipAnalysis({ picks }: { picks: SlipPick[] }) {
   );
 }
 
-export function BetSlipDrawer() {
-  const { picks, isOpen, closeSlip, removePick, clearSlip } = useBetSlip();
+export function PickCardDrawer() {
+  const { picks, isOpen, closeCard, removePick, clearCard } = usePickCard();
 
   return (
     <AnimatePresence>
@@ -117,7 +117,7 @@ export function BetSlipDrawer() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={closeSlip}
+            onClick={closeCard}
             className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40"
           />
 
@@ -134,7 +134,7 @@ export function BetSlipDrawer() {
             <div className="flex items-center justify-between px-5 py-4 border-b border-white/8">
               <div className="flex items-center gap-2">
                 <TrendingUp className="w-5 h-5 text-primary" />
-                <h2 className="text-white font-bold text-base tracking-wide">Bet Slip</h2>
+                <h2 className="text-white font-bold text-base tracking-wide">Pick Card</h2>
                 {picks.length > 0 && (
                   <span className="w-5 h-5 bg-primary text-primary-foreground text-[10px] font-bold rounded-full flex items-center justify-center">
                     {picks.length}
@@ -144,14 +144,14 @@ export function BetSlipDrawer() {
               <div className="flex items-center gap-2">
                 {picks.length > 0 && (
                   <button
-                    onClick={clearSlip}
+                    onClick={clearCard}
                     className="text-slate-500 hover:text-rose-400 transition-colors p-1"
                     title="Clear slip"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
                 )}
-                <button onClick={closeSlip} className="text-slate-400 hover:text-white transition-colors p-1">
+                <button onClick={closeCard} className="text-slate-400 hover:text-white transition-colors p-1">
                   <X className="w-5 h-5" />
                 </button>
               </div>
@@ -164,8 +164,8 @@ export function BetSlipDrawer() {
                   <div className="w-14 h-14 bg-white/4 rounded-2xl flex items-center justify-center mb-4">
                     <TrendingUp className="w-7 h-7 text-slate-600" />
                   </div>
-                  <p className="text-slate-400 font-semibold mb-1">Slip is empty</p>
-                  <p className="text-slate-600 text-sm">Run a prediction and tap "Add to Slip" to build your accumulator</p>
+                  <p className="text-slate-400 font-semibold mb-1">Card is empty</p>
+                  <p className="text-slate-600 text-sm">Run a prediction and tap "Add to Card" to build your collection</p>
                 </div>
               ) : (
                 picks.map(pick => (

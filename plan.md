@@ -31,13 +31,13 @@ Make Musa Predict a permanent, public website independent of Replit while preser
    - Keep the existing visual direction and responsive layout.
    - Make authentication and history work without third-party browser globals.
    - Fix API base URL handling, route manifest, spelling, grammar, labels, and accessibility where touched.
-   - Keep prediction, today’s matches, league tables, AI questions, and bet-slip flows; remove the History tab and its persistence code.
+   - Keep prediction, today’s matches, league tables, AI questions, and pick-card flows; remove the History tab and its persistence code.
 
 ## Design direction
 
 Three possible styles:
 - **Evidence Console** (0.07): a restrained analytical dashboard with strong provenance labels and compact data blocks.
-- **Night Matchbook** (0.06): the existing stadium atmosphere refined with calmer confidence colors and bookmaker-style hierarchy.
+- **Night Matchbook** (0.06): the existing stadium atmosphere refined with calmer confidence colors and match-card hierarchy.
 - **Signal Observatory** (0.08): a dark research interface using signal traces, calibration bands, and uncertainty annotations.
 
 Chosen style: **Evidence Console**, adapted to Musa Predict’s existing dark stadium identity.
