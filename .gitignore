@@ -49,3 +49,10 @@ Thumbs.db
 .local/
 .agents/
 __pycache__/
+
+# Local credentials and deployment state
+.env
+.env.*
+!.env.example
+.vercel/
+.venv/

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "corepack pnpm install --frozen-lockfile",
+  "buildCommand": "corepack pnpm --filter @workspace/oracle-x run build",
+  "outputDirectory": "artifacts/oracle-x/dist/public",
+  "functions": {
+    "api/predictor.py": {
+      "includeFiles": "artifacts/python-predictor/{app,shot_history,team_news}.py",
+      "maxDuration": 60,
+      "excludeFiles": "{artifacts/oracle-x/**,artifacts/api-server/**,artifacts/mockup-sandbox/**,attached_assets/**,evaluations/**,lib/**,artifacts/python-predictor/test_*.py}"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/:endpoint(healthz|leagues|teams|table|team-news|predict)",
+      "destination": "/api/predictor?musa_endpoint=:endpoint"
+    },
+    {
+      "source": "/predict",
+      "destination": "/index.html"
+    }
+  ]
+}

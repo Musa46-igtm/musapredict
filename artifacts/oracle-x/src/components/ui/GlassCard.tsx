@@ -13,13 +13,11 @@ export function GlassCard({ className, children, interactive = false, ...props }
     <motion.div
       className={cn(
         "glass-panel rounded-2xl relative overflow-hidden",
-        interactive && "hover:bg-card/60 hover:border-primary/50 cursor-pointer transition-all duration-300 hover:shadow-[0_0_30px_-5px_rgba(6,182,212,0.3)]",
+        interactive && "hover:bg-muted hover:border-primary/40 cursor-pointer transition-colors",
         className
       )}
       {...props}
     >
-      {/* Subtle top glare */}
-      <div className="absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent via-white/20 to-transparent" />
       {children}
     </motion.div>
   );

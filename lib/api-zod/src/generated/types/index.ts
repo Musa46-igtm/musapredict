@@ -18,6 +18,4 @@ export * from "./league";
 export * from "./leaguesResponse";
 export * from "./predictRequest";
 export * from "./predictResponse";
-export * from "./predictResponseRating";
-export * from "./predictResponseWtnPick";
 export * from "./teamsResponse";

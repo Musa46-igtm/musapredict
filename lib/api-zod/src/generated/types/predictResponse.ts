@@ -5,8 +5,6 @@
  * Oracle X Predictor API
  * OpenAPI spec version: 0.1.0
  */
-import type { PredictResponseRating } from "./predictResponseRating";
-import type { PredictResponseWtnPick } from "./predictResponseWtnPick";
 
 export type PredictResponseConfidenceLabel = "HIGH" | "GOOD" | "MODERATE" | "LOW";
 
@@ -17,20 +15,9 @@ export interface PredictResponse {
   sampleDepth?: { homeMatches: number; awayMatches: number; h2hMatches: number };
   calibrationStatus?: string;
   evidenceNote?: string;
-  rating: PredictResponseRating;
-  emoji: string;
-  dc: string;
-  dcProb: number;
-  ov15: string;
-  ov15Prob: number;
-  wtn: string;
-  wtnProb: number;
-  wtnPick: PredictResponseWtnPick;
-  gg: string;
-  ggProb: number;
+  shotHistoryUsed?: boolean;
   story: string;
   warnings: string[];
-  tiebreaker: number;
   hXg: number;
   aXg: number;
   hw: number;
@@ -42,6 +29,4 @@ export interface PredictResponse {
   awayForm?: string[];
   h2hRecords?: Array<{ date: string; home: string; hg: number; ag: number; away: string }>;
   h2hSummary?: { hw: number; dr: number; aw: number; games: number; avgGoals: number };
-  confidence: number;
-  confidenceLabel: PredictResponseConfidenceLabel;
 }

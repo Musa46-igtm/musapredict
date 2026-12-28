@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { MatchTeamNews } from "@/components/MatchTeamNews";
 import {
-  Calendar, Clock, Zap, RefreshCw, TrendingUp, Sparkles,
-  AlertCircle, Database, Search, X, Target, Calculator,
-  Swords,
+  Calendar, Clock, RefreshCw, TrendingUp, Sparkles,
+  AlertCircle, Database, Search, X, Calculator,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
@@ -48,10 +49,23 @@ function detectLeague(leagueName: string): string | null {
   return null;
 }
 
+const FIXTURE_TEAM_NAMES: Record<string, string> = {
+  "manchester united": "Man United",
+  "manchester city": "Man City",
+  "newcastle united": "Newcastle",
+  "nottingham forest": "Nott'm Forest",
+  "tottenham hotspur": "Tottenham",
+  "brighton and hove albion": "Brighton",
+  "brighton & hove albion": "Brighton",
+  "leeds united": "Leeds",
+  "ipswich town": "Ipswich",
+  "hull city": "Hull",
+  "coventry city": "Coventry",
+};
+
 function normalizeTeam(name: string): string {
-  return name
-    .replace(/\s+(F\.?C\.?|A\.?F\.?C\.?|S\.?C\.?|R\.?C\.?)\.?\s*$/i, "")
-    .trim();
+  const trimmed = name.replace(/\s+(F\.?C\.?|A\.?F\.?C\.?|S\.?C\.?|R\.?C\.?)\.?\s*$/i, "").trim();
+  return FIXTURE_TEAM_NAMES[trimmed.toLowerCase()] || trimmed;
 }
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -62,6 +76,7 @@ interface MatchEvent {
   strAwayTeam: string;
   strLeague: string;
   strTime: string;
+  dateEvent?: string;
   strStatus: string;
   intHomeScore: string | null;
   intAwayScore: string | null;
@@ -82,28 +97,14 @@ function lagosDate(offsetDays = 0): string {
   return date.toISOString().slice(0, 10);
 }
 
-interface ScoreLine {
-  score: string;
-  prob: number;
-}
-
 interface PredResult {
   homeWin: number;
   draw: number;
   awayWin: number;
   hXg: number;
   aXg: number;
-  dc: string;
-  dcProb: number;
-  ov15: string;
-  ov15Prob: number;
-  gg: string;
-  ggProb: number;
-  possibleScores: ScoreLine[];
   insight: string;
-  recommendation: string;
-  rating?: string;
-  source: "backend";
+  shotHistoryUsed?: boolean;
 }
 
 type CardState =
@@ -116,72 +117,50 @@ interface TodayMatchesProps {
   onMathPredict?: (leagueId: string, home: string, away: string) => void;
 }
 
-/**
- * Extracts the outermost JSON object from a string.
- * A regex like /\{.*?\}/ is non-greedy and stops at the FIRST closing brace,
- * which breaks on nested objects like { insights: { ... }, possibleScores: [...] }.
- * This walks characters and tracks brace depth instead.
- */
-function extractJSON(raw: string): string | null {
-  // Strip markdown code fences the model sometimes adds
-  const s = raw.replace(/```(?:json)?\s*/gi, "").replace(/```\s*/g, "");
-  const start = s.indexOf("{");
-  if (start === -1) return null;
-  let depth = 0;
-  for (let i = start; i < s.length; i++) {
-    if (s[i] === "{") depth++;
-    else if (s[i] === "}") {
-      depth--;
-      if (depth === 0) return s.slice(start, i + 1);
-    }
-  }
-  return null;
-}
-
 // ── Main component ────────────────────────────────────────────────────────────
 export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
-  const [matches, setMatches] = useState<MatchEvent[] | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [fetchError, setFetchError] = useState(false);
+  const [dayOffset, setDayOffset] = useState(0);
   const [cards, setCards] = useState<Record<string, CardState>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState("");
 
-  const fetchMatches = async () => {
-    setIsLoading(true);
-    setFetchError(false);
-    try {
-      // TheSportsDB's eventsday endpoint is calendar-date based, while the
-      // browser clock is UTC. Always request the actual Lagos calendar date;
-      // using toISOString() here would request yesterday around midnight.
-      const dates = [lagosDate(0)];
-      const responses = await Promise.all(
-        dates.map(date =>
-          fetch(`https://www.thesportsdb.com/api/v1/json/3/eventsday.php?d=${date}&s=Soccer`)
-            .then(response => {
-              if (!response.ok) throw new Error(`Fixtures request failed: ${response.status}`);
-              return response.json();
-            })
-        )
+  const date = lagosDate(dayOffset);
+  const fixtureQuery = useQuery({
+    queryKey: ["fixtures", date],
+    staleTime: 120_000,
+    queryFn: async ({ signal }) => {
+      // The public day feed is capped. Ask for a separate Premier League
+      // selection so supported match analysis and pre-match team news are reachable.
+      const requests = ["", "4328"].map(async (league) => {
+        const params = new URLSearchParams({ d: date, s: "Soccer" });
+        if (league) params.set("l", league);
+        const response = await fetch(`https://www.thesportsdb.com/api/v1/json/123/eventsday.php?${params}`, { signal });
+        if (!response.ok) throw new Error("Fixtures request failed");
+        const body = await response.json();
+        return Array.isArray(body.events) ? body.events as MatchEvent[] : [];
+      });
+      const responses = await Promise.allSettled(requests);
+      if (responses.every((response) => response.status === "rejected")) {
+        throw new Error("Fixtures are unavailable right now.");
+      }
+      const events = responses.flatMap((response) => response.status === "fulfilled" ? response.value : []);
+      const unique = new Map(events.filter((event) => event?.idEvent).map((event) => [event.idEvent, event]));
+      return Array.from(unique.values()).sort((a, b) =>
+        (a.strTime || "99:99").localeCompare(b.strTime || "99:99")
       );
-      const unique = new Map<string, MatchEvent>();
-      responses.flatMap(data => Array.isArray(data.events) ? data.events : []).forEach(event => {
-        if (event?.idEvent) unique.set(event.idEvent, event);
-      });
-      const sorted = Array.from(unique.values()).sort((a, b) => {
-        const timeA = a.strTime || "99:99:99";
-        const timeB = b.strTime || "99:99:99";
-        return timeA.localeCompare(timeB);
-      });
-      setMatches(sorted);
-    } catch {
-      setFetchError(true);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  useEffect(() => { fetchMatches(); }, []);
+    },
+  });
+  const matches = fixtureQuery.data ?? [];
+  const fetchMatches = () => void fixtureQuery.refetch();
+  const dayControls = (
+    <div aria-label="Fixture date" className="mb-5 inline-flex rounded-xl border border-border bg-muted p-1">
+      {["Today", "Tomorrow"].map((label, offset) => (
+        <button key={label} type="button" aria-pressed={dayOffset === offset}
+          className={cn("min-h-10 rounded-lg px-4 text-sm font-semibold", dayOffset === offset ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-card")}
+          onClick={() => setDayOffset(offset)}>{label}</button>
+      ))}
+    </div>
+  );
 
   const filteredMatches = matches?.filter(m => {
     if (!search.trim()) return true;
@@ -216,63 +195,20 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
         }
       }
 
-      const hasMath = backendData !== null;
-
-      let hw = hasMath ? Math.round(backendData!.hw * 100) : 0;
-      let dr = hasMath ? Math.round(backendData!.dr * 100) : 0;
-      let aw = hasMath ? 100 - hw - dr : 0;
-
-      let partial: Partial<PredResult> = {};
-
-      if (hasMath) {
-        // Use the backend's final market calculation. Do not recompute DC from
-        // rounded browser percentages: that created page-to-page label flips.
-        const dc = backendData!.dc;
-        const dcProb = Math.round(backendData!.dcProb * 100);
-
-        // Build score lines from model topScores
-        const possibleScores: ScoreLine[] =
-          (backendData!.topScores || []).slice(0, 5).map((s: any) => ({
-            score: `${s.home}-${s.away}`,
-            prob: Math.round(s.prob * 100),
-          }));
-
-        partial = {
-          dc, dcProb,
-          ov15: backendData!.ov15,
-          ov15Prob: Math.round(backendData!.ov15Prob * 100),
-          gg: backendData!.gg,
-          ggProb: Math.round(backendData!.ggProb * 100),
-          hXg: backendData!.hXg,
-          aXg: backendData!.aXg,
-          possibleScores,
-          insight: backendData!.story || "Numerical model analysis complete.",
-          recommendation: backendData!.dc,
-          rating: backendData!.rating,
-        };
-      } else {
-        // Never fabricate a prediction with an uncalibrated language model when
-        // the numerical engine cannot identify the fixture or fetch its data.
+      if (!backendData) {
         throw new Error("No supported numerical prediction is available for this fixture.");
       }
 
+      const homeWin = Math.round(backendData.hw * 100);
+      const draw = Math.round(backendData.dr * 100);
       const result: PredResult = {
-        homeWin: hw,
-        draw: dr,
-        awayWin: aw,
-        hXg: partial.hXg ?? 0,
-        aXg: partial.aXg ?? 0,
-        dc: partial.dc ?? "Home or Draw",
-        dcProb: partial.dcProb ?? hw + dr,
-        ov15: partial.ov15 ?? "YES",
-        ov15Prob: partial.ov15Prob ?? 60,
-        gg: partial.gg ?? "YES",
-        ggProb: partial.ggProb ?? 50,
-        possibleScores: partial.possibleScores ?? [],
-        insight: partial.insight ?? "",
-        recommendation: partial.recommendation ?? "Home Win",
-        rating: partial.rating,
-        source: "backend",
+        homeWin,
+        draw,
+        awayWin: 100 - homeWin - draw,
+        hXg: backendData.hXg,
+        aXg: backendData.aXg,
+        insight: backendData.story,
+        shotHistoryUsed: backendData.shotHistoryUsed,
       };
 
       setCards(prev => ({ ...prev, [m.idEvent]: { status: "done", data: result } }));
@@ -290,9 +226,10 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
   };
 
   // ── Loading skeleton ───────────────────────────────────────────────────────
-  if (isLoading) {
+  if (fixtureQuery.isPending) {
     return (
-      <div className="w-full max-w-5xl mx-auto px-4">
+      <div className="w-full max-w-6xl mx-auto">
+        {dayControls}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3, 4, 5, 6].map((i) => (
             <div key={i} className="bg-card/40 border border-foreground/8 rounded-2xl p-5 animate-pulse">
@@ -310,11 +247,12 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
     );
   }
 
-  if (fetchError) {
+  if (fixtureQuery.isError) {
     return (
-      <div className="w-full max-w-md mx-auto text-center py-16 px-4">
+      <div className="w-full max-w-6xl mx-auto">
+        {dayControls}
         <GlassCard className="p-8 border-destructive/20">
-          <p className="text-destructive font-medium mb-4">Could not load today's fixtures.</p>
+          <p className="text-destructive font-medium mb-4">Could not load fixtures.</p>
           <button onClick={fetchMatches} className="inline-flex items-center gap-2 px-5 py-2.5 bg-primary/10 hover:bg-primary/20 border border-primary/20 rounded-xl text-primary text-sm font-semibold transition-colors">
             <RefreshCw className="w-4 h-4" /> Retry
           </button>
@@ -323,26 +261,30 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
     );
   }
 
-  if (!matches || matches.length === 0) {
+  if (matches.length === 0) {
     return (
-      <div className="w-full max-w-md mx-auto text-center py-20 px-4">
+      <div className="w-full max-w-6xl mx-auto">
+        {dayControls}
+        <div className="py-12 text-center">
         <div className="w-16 h-16 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center mx-auto mb-4">
           <Calendar className="w-7 h-7 text-primary" />
         </div>
-        <h3 className="text-lg font-bold text-foreground mb-2">No Matches Today</h3>
-        <p className="text-muted-foreground text-sm">No soccer fixtures scheduled right now. Switch to Predict to analyse any match manually.</p>
+        <h3 className="text-lg font-bold text-foreground mb-2">No fixtures available</h3>
+        <p className="text-muted-foreground text-sm">No fixtures were listed in the feed for this day. You can still analyze a match in Predict.</p>
+        </div>
       </div>
     );
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
-    <div className="w-full max-w-6xl mx-auto px-4">
+    <div className="w-full max-w-6xl mx-auto">
+      {dayControls}
       {/* Header + search */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 mb-4">
         <div className="flex items-center gap-2 shrink-0">
           <Calendar className="w-4 h-4 text-primary" />
-          <span className="text-sm font-semibold text-foreground">Today's Fixtures</span>
+          <span className="text-sm font-semibold text-foreground">{dayOffset === 0 ? "Today’s fixtures" : "Tomorrow’s fixtures"}</span>
           <span className="text-xs text-muted-foreground bg-foreground/6 px-2 py-0.5 rounded-full">
             {filteredMatches?.length ?? 0}/{matches.length}
           </span>
@@ -373,7 +315,7 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
       {/* Legend */}
       <div className="flex items-center gap-5 mb-5 px-0.5 flex-wrap">
         <div className="flex items-center gap-1.5">
-          <Calculator className="w-3 h-3 text-emerald-400/70" />
+          <Calculator className="w-3 h-3 text-success/70" />
           <span className="text-[10px] text-muted-foreground">Supported leagues → Poisson + Elo model</span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -406,7 +348,7 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {isCompatible
-                      ? <Database className="w-2.5 h-2.5 text-emerald-400/60" />
+                      ? <Database className="w-2.5 h-2.5 text-success/60" />
                       : <Sparkles className="w-2.5 h-2.5 text-primary/40" />}
                     {m.strTime && (
                       <div className="flex items-center gap-0.5">
@@ -448,8 +390,8 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
                     {/* We Advise Math — only for supported leagues */}
                     {isCompatible && onMathPredict && (
                       <button
-                        onClick={() => onMathPredict(leagueId, m.strHomeTeam, m.strAwayTeam)}
-                        className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl font-bold text-sm bg-emerald-400/10 text-emerald-400 border border-emerald-400/25 hover:bg-emerald-400/20 hover:border-emerald-400/40 transition-all duration-200"
+                        onClick={() => onMathPredict(leagueId, normalizeTeam(m.strHomeTeam), normalizeTeam(m.strAwayTeam))}
+                        className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl font-bold text-sm bg-success/10 text-success border border-success/25 hover:bg-success/20 hover:border-success/40 transition-all duration-200"
                       >
                         <Calculator className="w-4 h-4" />
                         We Advise Math
@@ -505,83 +447,31 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
                         {isExpanded && (
                           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
                             <div className="mt-3 space-y-3">
-                              {/* Source + rating row */}
+                              {/* Analysis source */}
                               <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-1.5">
-                                  <><Calculator className="w-3 h-3 text-emerald-400" /><span className="text-[10px] text-emerald-400 font-semibold">Numerical model</span></>
+                                  <><Calculator className="w-3 h-3 text-success" /><span className="text-[10px] text-success font-semibold">Numerical model</span></>
                                 </div>
-                                {state.data.rating && (
-                                  <span className={cn(
-                                    "text-[9px] font-black px-2 py-0.5 rounded-full border uppercase",
-                                    state.data.rating === "LOCK" ? "text-emerald-400 border-emerald-400/30 bg-emerald-400/10" :
-                                    state.data.rating === "GOOD" ? "text-primary border-primary/30 bg-primary/10" :
-                                    state.data.rating === "RISKY" ? "text-amber-400 border-amber-400/30 bg-amber-400/10" :
-                                    "text-rose-400 border-rose-400/30 bg-rose-400/10"
-                                  )}>{state.data.rating}</span>
-                                )}
                               </div>
 
                               {/* Win probability bars */}
                               <div className="space-y-1.5">
                                 <ProbBar label={m.strHomeTeam} pct={state.data.homeWin} color="bg-primary" />
                                 <ProbBar label="Draw" pct={state.data.draw} color="bg-foreground/30" />
-                                <ProbBar label={m.strAwayTeam} pct={state.data.awayWin} color="bg-amber-400/70" />
+                                <ProbBar label={m.strAwayTeam} pct={state.data.awayWin} color="bg-warning/70" />
                               </div>
 
-                              {/* xG + market stats */}
-                              <div className="grid grid-cols-4 gap-1.5">
+                              {/* Expected goals */}
+                              <div className="grid grid-cols-2 gap-1.5">
                                 <StatChip label="xG H" value={state.data.hXg.toFixed(2)} />
                                 <StatChip label="xG A" value={state.data.aXg.toFixed(2)} />
-                                <StatChip label="Ov 1.5" value={`${state.data.ov15Prob}%`} accent={state.data.ov15 === "YES"} />
-                                <StatChip label="BTTS" value={`${state.data.ggProb}%`} accent={state.data.gg === "YES"} />
                               </div>
 
-                              {/* Double Chance */}
-                              <div className="flex items-center gap-2 p-2.5 rounded-xl bg-primary/10 border border-primary/20">
-                                <Target className="w-3.5 h-3.5 text-primary shrink-0" />
-                                <div className="flex-1 min-w-0">
-                                  <p className="text-[9px] text-muted-foreground uppercase tracking-wider font-semibold">Double Chance</p>
-                                  <p className="text-xs text-primary font-bold leading-tight truncate">{state.data.dc}</p>
-                                </div>
-                                <span className="text-sm font-black text-primary shrink-0">{state.data.dcProb}%</span>
-                              </div>
-
-                              {/* Possible Scores */}
-                              {state.data.possibleScores.length > 0 && (
-                                <div>
-                                  <p className="text-[9px] text-muted-foreground uppercase tracking-wider font-semibold mb-1.5 flex items-center gap-1">
-                                    <Swords className="w-2.5 h-2.5" /> Possible Scores
-                                  </p>
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {state.data.possibleScores.map((s, i) => (
-                                      <div
-                                        key={i}
-                                        className={cn(
-                                          "flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold transition-all",
-                                          i === 0
-                                            ? "bg-primary/15 border-primary/35 text-primary shadow-[0_0_10px_rgba(var(--primary),0.2)]"
-                                            : "bg-foreground/5 border-foreground/10 text-foreground"
-                                        )}
-                                      >
-                                        <span>{s.score}</span>
-                                        <span className={cn(
-                                          "text-[9px] font-semibold",
-                                          i === 0 ? "text-primary/70" : "text-muted-foreground"
-                                        )}>{s.prob}%</span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
+                              {state.data.shotHistoryUsed && (
+                                <p className="text-[11px] text-muted-foreground">
+                                  Expected goals include recent shots on target.
+                                </p>
                               )}
-
-                              {/* Best Pick */}
-                              <div className="flex items-center gap-2 p-2 rounded-xl bg-foreground/5 border border-foreground/8">
-                                <Zap className="w-3 h-3 text-primary/70 shrink-0" />
-                                <div>
-                                  <p className="text-[9px] text-muted-foreground uppercase tracking-wider font-semibold">Best Pick</p>
-                                  <p className="text-xs text-foreground font-bold">{state.data.recommendation}</p>
-                                </div>
-                              </div>
 
                               {state.data.insight && (
                                 <p className="text-[11px] text-muted-foreground leading-relaxed border-t border-foreground/6 pt-2.5">
@@ -600,6 +490,13 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
                     </motion.div>
                   )}
                 </AnimatePresence>
+                {leagueId === "england" && !isFinished && (
+                  <MatchTeamNews
+                    home={m.strHomeTeam}
+                    away={m.strAwayTeam}
+                    date={m.dateEvent || date}
+                  />
+                )}
               </GlassCard>
             </motion.div>
           );
@@ -631,10 +528,10 @@ function StatChip({ label, value, accent = false }: { label: string; value: stri
   return (
     <div className={cn(
       "flex flex-col items-center p-1.5 rounded-lg border text-center",
-      accent ? "bg-emerald-400/8 border-emerald-400/20" : "bg-foreground/5 border-foreground/8"
+      accent ? "bg-success/8 border-success/20" : "bg-foreground/5 border-foreground/8"
     )}>
       <p className="text-[8px] text-muted-foreground uppercase tracking-wider mb-0.5">{label}</p>
-      <p className={cn("text-xs font-bold", accent ? "text-emerald-400" : "text-foreground")}>{value}</p>
+      <p className={cn("text-xs font-bold", accent ? "text-success" : "text-foreground")}>{value}</p>
     </div>
   );
 }

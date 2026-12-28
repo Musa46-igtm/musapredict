@@ -22,25 +22,6 @@ export interface PredictRequest {
   awayLeague?: string;
 }
 
-export type PredictResponseRating =
-  (typeof PredictResponseRating)[keyof typeof PredictResponseRating];
-
-export const PredictResponseRating = {
-  LOCK: "LOCK",
-  GOOD: "GOOD",
-  RISKY: "RISKY",
-  TRAP: "TRAP",
-} as const;
-
-export type PredictResponseWtnPick =
-  (typeof PredictResponseWtnPick)[keyof typeof PredictResponseWtnPick];
-
-export const PredictResponseWtnPick = {
-  HOME: "HOME",
-  AWAY: "AWAY",
-  NONE: "NONE",
-} as const;
-
 export interface PredictResponse {
   game: string;
   modelVersion?: string;
@@ -48,30 +29,16 @@ export interface PredictResponse {
   sampleDepth?: { homeMatches: number; awayMatches: number; h2hMatches: number };
   calibrationStatus?: string;
   evidenceNote?: string;
+  shotHistoryUsed?: boolean;
   isSimulation?: boolean;
   homeForm?: string[];
   awayForm?: string[];
-  topScores?: Array<{ h: number; a: number; prob: number }>;
   eloHome?: number;
   eloAway?: number;
   h2hRecords?: Array<{ date: string; home: string; hg: number; ag: number; away: string }>;
   h2hSummary?: { hw: number; dr: number; aw: number; games: number; avgGoals: number };
-  confidence?: number;
-  confidenceLabel?: "HIGH" | "GOOD" | "MODERATE" | "LOW";
-  rating: PredictResponseRating;
-  emoji: string;
-  dc: string;
-  dcProb: number;
-  ov15: string;
-  ov15Prob: number;
-  wtn: string;
-  wtnProb: number;
-  wtnPick: PredictResponseWtnPick;
-  gg: string;
-  ggProb: number;
   story: string;
   warnings: string[];
-  tiebreaker: number;
   hXg: number;
   aXg: number;
   hw: number;

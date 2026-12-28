@@ -9,7 +9,7 @@
 
 ## Prediction engine preservation and tuning
 
-- Existing prediction capabilities must remain available: league selection, team selection, normal prediction mode, cross-league simulation mode, today’s matches, league tables, correct-score probabilities, win/draw/loss probabilities, double chance, over 1.5, BTTS, form, Elo, xG, warnings, and pick card. The History tab and local history persistence are removed.
+- Football analysis includes league and team selection, cross-league simulations, fixtures, standings, win/draw/loss estimates, form, Elo, expected goals, and head-to-head results.
 - Prediction tuning must use time-ordered out-of-sample evaluation rather than isolated known match outcomes.
 - The evaluation workflow must report Brier score, log loss, reliability data, calibration error, result accuracy, correct-score coverage, and market-specific performance.
 - The evaluator must compare the tuned/team model against a league-average baseline and preserve data-leakage boundaries.

@@ -11,18 +11,24 @@ import numpy as np
 import ssl
 import os
 import warnings
+from time import monotonic
 from scipy.stats import poisson
 from io import StringIO
-from datetime import datetime
+from datetime import date, datetime
 from flask import Flask, jsonify, request
 from flask_cors import CORS
+
+from shot_history import estimate_goal_rates
+from team_news import fixture_team_news
 
 warnings.filterwarnings("ignore")
 ssl._create_default_https_context = ssl._create_unverified_context
 
 
 # ── CONSTANTS ──────────────────────────────────────────────────────────────────
-MODEL_VERSION = "oracle-x-v5.1-calibration-foundation"
+MODEL_VERSION = "oracle-x-v5.4-shot-history"
+DATA_REFRESH_SECONDS = 15 * 60
+DATA_RETRY_SECONDS = 60
 
 class C:
     HOME_ADVANTAGE = {
@@ -346,9 +352,12 @@ class EloSystem:
 # ── MAIN ENGINE ────────────────────────────────────────────────────────────────
 class OracleX:
 
-    def __init__(self):
-        self._raw_cache: dict[str, pd.DataFrame | None] = {}   # season+league → df
-        self._elo_cache: dict[str, EloSystem] = {}             # league → elo system
+    def __init__(
+        self, shot_history_weight: float = 0.0, shot_history_leagues: frozenset[str] | None = None,
+    ):
+        self.shot_history_weight = shot_history_weight
+        self.shot_history_leagues = shot_history_leagues
+        self._raw_cache: dict[str, tuple[float, pd.DataFrame | None]] = {}
         self.derby_pairs = [
             {"man united", "man city"}, {"liverpool", "everton"},
             {"arsenal", "tottenham"}, {"milan", "inter"},
@@ -396,25 +405,34 @@ class OracleX:
 
     # ── MULTI-SEASON FETCH ────────────────────────────────────────────────────
     def _fetch_raw(self, season_key: str, csv_file: str) -> pd.DataFrame | None:
-        cache_key = f"{season_key}:{csv_file}"
-        if cache_key in self._raw_cache:
-            return self._raw_cache[cache_key]
         url = SEASON_URLS[season_key] + csv_file
+        expires, cached = self._raw_cache.get(url, (0, None))
+        if monotonic() < expires:
+            return cached
+
         try:
-            r = requests.get(url, timeout=15)
-            r.raise_for_status()
-            df = pd.read_csv(StringIO(r.text), on_bad_lines='skip')
-            df = df.dropna(subset=['HomeTeam', 'AwayTeam', 'FTHG', 'FTAG'])
-            df['FTHG'] = pd.to_numeric(df['FTHG'], errors='coerce')
-            df['FTAG'] = pd.to_numeric(df['FTAG'], errors='coerce')
-            df = df.dropna(subset=['FTHG', 'FTAG'])
-            df['Date'] = pd.to_datetime(df['Date'], dayfirst=True, errors='coerce')
-            df = df.sort_values('Date')
-            result = df if len(df) >= 5 else None
-        except Exception:
-            result = None
-        self._raw_cache[cache_key] = result
-        return result
+            response = requests.get(url, timeout=15)
+            response.raise_for_status()
+            df = pd.read_csv(StringIO(response.text), on_bad_lines="skip")
+            for column in ("HomeTeam", "AwayTeam"):
+                df[column] = df[column].astype("string").str.strip().replace("", pd.NA)
+            for column in ("FTHG", "FTAG"):
+                goals = pd.to_numeric(df[column], errors="coerce")
+                df[column] = goals.where((goals >= 0) & (goals % 1 == 0))
+            df["Date"] = pd.to_datetime(df["Date"], format="mixed", dayfirst=True, errors="coerce")
+            df = df.dropna(subset=["HomeTeam", "AwayTeam", "FTHG", "FTAG", "Date"])
+            df = df[df["Date"] <= pd.Timestamp.today().normalize()]
+            df = df.drop_duplicates(subset=["Date", "HomeTeam", "AwayTeam"], keep="last")
+            if not df.empty:
+                result = df.sort_values("Date")
+                self._raw_cache[url] = (monotonic() + DATA_REFRESH_SECONDS, result)
+                return result
+        except (requests.RequestException, KeyError, ValueError, pd.errors.ParserError):
+            pass
+
+        # Retry temporary failures without discarding the last usable results.
+        self._raw_cache[url] = (monotonic() + DATA_RETRY_SECONDS, cached)
+        return cached
 
     def fetch(self, league: str) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
         """Returns (current_season_df, combined_multi_season_df)."""
@@ -430,39 +448,11 @@ class OracleX:
         combined = pd.concat(parts, ignore_index=True).sort_values('Date') if parts else None
         return cur, combined
 
-    def get_elo(self, league: str) -> EloSystem:
-        """Get or build the Elo system for a league from full history."""
-        if league in self._elo_cache:
-            return self._elo_cache[league]
-        _, combined = self.fetch(league)
+    @staticmethod
+    def build_elo(history: pd.DataFrame) -> EloSystem:
         elo = EloSystem()
-        if combined is not None:
-            for _, row in combined.iterrows():
-                try:
-                    elo.update(str(row['HomeTeam']), str(row['AwayTeam']),
-                               int(row['FTHG']), int(row['FTAG']))
-                except Exception:
-                    pass
-        self._elo_cache[league] = elo
-        return elo
-
-    def get_merged_elo(self, league1: str, league2: str) -> EloSystem:
-        """Build an Elo system trained on two leagues combined — for simulation mode."""
-        cache_key = f"merged:{min(league1,league2)}:{max(league1,league2)}"
-        if cache_key in self._elo_cache:
-            return self._elo_cache[cache_key]
-        elo = EloSystem()
-        for lg in [league1, league2]:
-            _, combined = self.fetch(lg)
-            if combined is None:
-                continue
-            for _, row in combined.iterrows():
-                try:
-                    elo.update(str(row['HomeTeam']), str(row['AwayTeam']),
-                               int(row['FTHG']), int(row['FTAG']))
-                except Exception:
-                    pass
-        self._elo_cache[cache_key] = elo
+        for row in history.itertuples(index=False):
+            elo.update(row.HomeTeam, row.AwayTeam, int(row.FTHG), int(row.FTAG))
         return elo
 
     # ── TEAM STATISTICS ───────────────────────────────────────────────────────
@@ -512,11 +502,12 @@ class OracleX:
             venue_m = all_m[all_m['HomeTeam'].str.lower() == t] if is_home \
                 else all_m[all_m['AwayTeam'].str.lower() == t]
 
-            lg_avg_scored   = df['FTHG'].mean() if len(df) > 0 else 1.3
-            lg_avg_conceded = df['FTAG'].mean() if len(df) > 0 else 1.3
+            league_home_goals = df["FTHG"].mean()
+            league_away_goals = df["FTAG"].mean()
 
             recent = all_m.tail(10).copy()
             w_scored = w_conceded = w_total = 0.0
+            home_weight = 0.0
             drought_games = 0
 
             # ── SCRAPED HISTORICAL RATES (last 10 fixtures, weighted) ──────────
@@ -604,6 +595,8 @@ class OracleX:
                 c  = float(row['FTAG']) if ih else float(row['FTHG'])
                 w  = decay_weight(row['Date'], decay_base)
                 w_scored += s * w; w_conceded += c * w; w_total += w
+                if ih:
+                    home_weight += w
                 if c > 0: drought_games += 1
 
             n = max(len(recent), 1)
@@ -658,8 +651,13 @@ class OracleX:
                 venue_goal_pct = vsg / nv
                 venue_pts_pct  = vpts / (nv * 3)
 
-            atk_strength = scored_avg / max(lg_avg_scored,   0.5)
-            def_strength = conceded_avg / max(lg_avg_conceded, 0.5)
+            # Compare the team's recent results with league scoring rates for
+            # the same mix of home and away fixtures, using the same decay.
+            home_share = home_weight / w_total if w_total else 0.5
+            expected_scored = home_share * league_home_goals + (1 - home_share) * league_away_goals
+            expected_conceded = home_share * league_away_goals + (1 - home_share) * league_home_goals
+            atk_strength = scored_avg / max(expected_scored, 0.5)
+            def_strength = conceded_avg / max(expected_conceded, 0.5)
 
             return {
                 "found": True, "games": len(all_m),
@@ -1118,13 +1116,8 @@ class OracleX:
         if total > 0: mat /= total
         return mat, mg
 
-    # ── MARKETS ───────────────────────────────────────────────────────────────
-    def compute_markets(self, mat, mg, adv, lg_ov15, lg_ov25, h2h,
-                        elo: EloSystem, home: str, away: str,
-                        h_xg: float, a_xg: float,
-                        hs: dict, as_: dict,
-                        is_derby: bool = False,
-                        lg_avg_goals: float = 2.75) -> dict:
+    def outcome_probabilities(self, mat, h2h, elo: EloSystem, home: str, away: str,
+                              h_xg: float, a_xg: float, hs: dict, as_: dict) -> tuple[float, float, float]:
         hw = float(np.sum(np.tril(mat, -1)))
         dr = float(np.trace(mat))
         aw = float(np.sum(np.triu(mat, 1)))
@@ -1150,12 +1143,8 @@ class OracleX:
         total = hw+dr+aw
         if total > 0: hw/=total; dr/=total; aw/=total
 
-        # ── 1X2 / DC SCRAPED-RATE BLEND ────────────────────────────────────
-        # Same 3-component pattern OV1.5 / BTTS use: Poisson-derived (after H2H+
-        # Elo) is the foundation, scraped team-history rates pull toward what
-        # these teams ACTUALLY do, H2H pulls toward what they do AGAINST EACH
-        # OTHER. From the home side: home wins ≈ home.win_rate AND away.loss_rate.
-        # From the away side: away wins ≈ away.win_rate AND home.loss_rate.
+        # ── TEAM OUTCOME HISTORY ────────────────────────────────────
+        # Blend model outcomes with each team's observed win, draw and loss rates.
         h_wr = hs.get('win_rate',  0.40); h_lr = hs.get('loss_rate', 0.35); h_dr_ = hs.get('draw_rate', 0.25)
         a_wr = as_.get('win_rate', 0.40); a_lr = as_.get('loss_rate', 0.35); a_dr_ = as_.get('draw_rate', 0.25)
         team_hw_target = (h_wr + a_lr) / 2.0
@@ -1171,7 +1160,6 @@ class OracleX:
             # League-typical baseline when no H2H signal
             h2h_hw_t, h2h_dr_t, h2h_aw_t = 0.45, 0.27, 0.28
 
-        # Weighted blend — same 55/30/15 as the goal markets
         hw = hw * 0.55 + team_hw_target * 0.30 + h2h_hw_t * 0.15
         dr = dr * 0.55 + team_dr_target * 0.30 + h2h_dr_t * 0.15
         aw = aw * 0.55 + team_aw_target * 0.30 + h2h_aw_t * 0.15
@@ -1213,428 +1201,7 @@ class OracleX:
         total = hw+dr+aw
         if total > 0: hw/=total; dr/=total; aw/=total
 
-        dc_h = hw+dr; dc_a = aw+dr
-        # DC label MUST come from the final dc_h vs dc_a probabilities — NOT from adv sign.
-        # The venue tiebreaker is already baked into hw/dr/aw via apply_tiebreaker_to_xg.
-        # Deriving the label from adv alone causes Home→Away label flip when the team's
-        # actual strength still makes them the favourite despite a slight venue signal.
-        venue_note = (f" (+{adv*100:.1f}% venue)" if adv > 0.03
-                      else f" (+{abs(adv)*100:.1f}% venue)" if adv < -0.03
-                      else "")
-        if dc_h >= dc_a:
-            dc_label = f"Home/Draw{venue_note}"; dc_prob = dc_h
-        else:
-            dc_label = f"Away/Draw{venue_note}"; dc_prob = dc_a
-
-        # If pure DRAW is the dominant single outcome and confidently above the
-        # other two, surface "Draw" as the headline DC pick (Home/Draw + Away/Draw
-        # become equally valid hedges, but the standalone signal is the draw).
-        if dr >= 0.34 and dr > hw and dr > aw and (dr - max(hw, aw)) > 0.04:
-            dc_label = "Draw"; dc_prob = dr
-
-        # ── Goal markets (GG, OV15, OV25) — INDEPENDENT POISSON LAMBDAS ──
-        # Computed from raw lambdas, NOT the DC matrix. The DC tau correction is designed
-        # for low-score correct-score accuracy; using it for totals/BTTS distorts results
-        # because it redistributes mass at 0-0/1-1. Using independent Poisson is mathematically
-        # cleaner: GG and totals are statistically independent of the joint distribution shape.
-        h_no_score = math.exp(-h_xg)        # P(H = 0)
-        a_no_score = math.exp(-a_xg)        # P(A = 0)
-        gg_raw     = (1.0 - h_no_score) * (1.0 - a_no_score)
-
-        lam_t = h_xg + a_xg                                       # sum of indep Poissons
-        p_t0  = math.exp(-lam_t)                                  # P(total = 0)
-        p_t1  = lam_t * p_t0                                      # P(total = 1)
-        p_t2  = (lam_t * lam_t / 2.0) * p_t0                      # P(total = 2)
-        ov15_raw = 1.0 - (p_t0 + p_t1)
-        ov25_raw = 1.0 - (p_t0 + p_t1 + p_t2)
-
-        # ── BTTS / OV1.5 / OV2.5 — FORM + H2H + ELO + DEFENCE adjusted ──
-        # Same engine signals that drive correct score now refine these markets.
-        # Foundation is independent Poisson; we layer explicit signals on top so
-        # the markets reflect form trajectory, defensive solidity, momentum, and H2H.
-        h_clean   = (hs['cs_streak']  >= 2) or (hs['venue_conceded']  < 0.85)
-        a_clean   = (as_['cs_streak'] >= 2) or (as_['venue_conceded'] < 0.85)
-        h_inform  = hs['momentum']  >= 0.65
-        a_inform  = as_['momentum'] >= 0.65
-        h_drought = (hs['drought']  >= 0.6) or (hs['last3_scored']  < 0.6)
-        a_drought = (as_['drought'] >= 0.6) or (as_['last3_scored'] < 0.6)
-        h_leaky   = hs['venue_conceded']  > 1.45
-        a_leaky   = as_['venue_conceded'] > 1.45
-        h2h_w     = min(1.0, h2h.get('games', 0) / 6.0) if h2h.get('games', 0) >= 3 else 0.0
-
-        # ─ BTTS factor ─
-        gg_factor = 1.0
-        if h2h_w > 0:                                             # historical BTTS rate from H2H
-            h2h_gg_rate = h2h.get('gg', 0.5)
-            gg_factor *= 1.0 + h2h_w * 0.30 * (h2h_gg_rate - 0.5) # ±~9% pull toward H2H rate
-        if h_inform and a_inform: gg_factor *= 1.10               # both attacks firing → BTTS up
-        if h_clean:               gg_factor *= 0.88               # home defence solid → BTTS down
-        if a_clean:               gg_factor *= 0.88               # away defence solid → BTTS down
-        if h_drought:             gg_factor *= 0.92
-        if a_drought:             gg_factor *= 0.92
-        if h_leaky and a_leaky:   gg_factor *= 1.08               # both defences leak → BTTS up
-
-        # ─ Overs factor (applies to both 1.5 and 2.5) ─
-        ov_factor = 1.0
-        if h2h_w > 0:                                             # H2H avg goals trend
-            ov_factor *= 1.0 + h2h_w * 0.18 * ((h2h['avg_goals'] - 2.5) / 1.0)
-        if h_inform and a_inform: ov_factor *= 1.06               # both in scoring form
-        if h_clean and a_clean:   ov_factor *= 0.90               # both defences elite
-        if h_leaky and a_leaky:   ov_factor *= 1.08               # both defences leak
-        if h_drought and a_drought: ov_factor *= 0.92             # both teams cold
-        # ── OV2.5-SPECIFIC FACTOR — must be brilliant on BOTH yes and no ─────
-        # OV2.5 is sharply more defence-sensitive than OV1.5. We start from
-        # ov_factor and apply *stronger* dampeners so a moderate-xG fixture
-        # with any defensive signal lands NO, not a marginal YES.
-        ov25_factor = ov_factor
-        h_atk = hs.get('atk_strength', 1.0); a_atk = as_.get('atk_strength', 1.0)
-        h_def = hs.get('def_strength', 1.0); a_def = as_.get('def_strength', 1.0)
-
-        if h_clean and a_clean:   ov25_factor *= 0.84             # both elite back-lines → big NO push
-        elif h_clean or a_clean:  ov25_factor *= 0.91             # one elite defence
-        if h_leaky and a_leaky:   ov25_factor *= 1.10             # both leak → strong YES push
-        elif h_leaky or a_leaky:  ov25_factor *= 1.05             # one leaky
-
-        # Low-attack penalty: if BOTH teams average <0.95 attack strength,
-        # this is a fundamentally low-scoring fixture
-        if h_atk < 0.95 and a_atk < 0.95: ov25_factor *= 0.90
-        elif h_atk < 0.85 or a_atk < 0.85: ov25_factor *= 0.95    # one weak attack
-
-        # Defensive solidity bonus dampener (def_strength <1 = good defence)
-        if h_def < 0.90 and a_def < 0.90: ov25_factor *= 0.93     # both solid defences
-
-        # GD trajectory near zero = grinding, low-margin form → goals less likely
-        h_gdt = abs(hs.get('gd_trajectory', 0.0))
-        a_gdt = abs(as_.get('gd_trajectory', 0.0))
-        if h_gdt < 0.4 and a_gdt < 0.4: ov25_factor *= 0.96       # both teams in tight games
-
-        # ── BLEND: Poisson math + SCRAPED historical rates + H2H + LEAGUE baseline ──
-        # Real fixture rates from each team's last 10 games are weighted into the math,
-        # the same way form/Elo/defence are blended into xG. This means BTTS/OV markets
-        # now reflect actual recent BTTS%, OV1.5%, OV2.5% — not just a Poisson estimate.
-        team_btts_rate = (hs.get('btts_rate', 0.50) + as_.get('btts_rate', 0.50)) / 2.0
-        team_ov15_rate = (hs.get('ov15_rate', 0.72) + as_.get('ov15_rate', 0.72)) / 2.0
-        team_ov25_rate = (hs.get('ov25_rate', 0.52) + as_.get('ov25_rate', 0.52)) / 2.0
-        h2h_btts_rate  = h2h.get('gg', 0.50) if h2h_w > 0 else 0.50
-        h2h_ov25_rate  = (1.0 if h2h.get('avg_goals', 0.0) > 2.5 else 0.0) if h2h_w > 0 else lg_ov25
-        # Soften H2H ov25 toward league rate when only a few H2H games exist
-        h2h_ov25_blend = h2h_ov25_rate * h2h_w + lg_ov25 * (1 - h2h_w) if h2h_w > 0 else lg_ov25
-
-        # Weighted blend (mirrors xG blending pattern):
-        #   Poisson math 55% · Scraped team rates 30% · H2H/League 15%
-        gg_blend   = gg_raw   * 0.55 + team_btts_rate * 0.30 + h2h_btts_rate * 0.15
-        ov15_blend = ov15_raw * 0.55 + team_ov15_rate * 0.30 + lg_ov15       * 0.15
-        # OV2.5 uses LEAGUE-AWARE baseline (Italy/Spain/France much lower than Germany/Holland)
-        ov25_blend = ov25_raw * 0.55 + team_ov25_rate * 0.30 + h2h_ov25_blend * 0.15
-
-        # Then apply ALL the engine signals (form/momentum/CS/drought/leakiness/GDT/attack)
-        gg_prob   = max(0.02, min(0.98, gg_blend   * gg_factor))
-        ov15_prob = max(0.02, min(0.98, ov15_blend * ov_factor))
-
-        is_gg   = "YES" if gg_prob   > C.GG_T   else "NO"
-        is_ov15 = "YES" if ov15_prob >= C.OV15_T else "NO"
-
-        # ── Market logical consistency ──────────────────────────────────────────
-        # BTTS=YES means both teams score → minimum total goals = 2 → OV1.5 MUST
-        # be YES.  The two markets use different thresholds (GG_T=0.45, OV15_T=0.72)
-        # which can diverge at the margin; force consistency so the correct score
-        # ranking never gets contradictory penalty signals from these two steps.
-        if is_gg == "YES" and is_ov15 == "NO":
-            is_ov15 = "YES"
-            ov15_prob = max(ov15_prob, C.OV15_T)
-
-        # ── WIN TO NIL — Poisson + SCRAPED + H2H blend (mirrors OV1.5) ───────
-        # Foundation: matrix-derived WTN (P(home wins by 1+ AND keeps clean)).
-        # Layered with: SCRAPED team WTN/no-score history (this team's actual
-        # rate of winning to nil + the opponent's actual rate of failing to
-        # score), and H2H-derived (team A wins outright AND it wasn't BTTS in
-        # past meetings). Engine factors and the trap dampener apply on top.
-        home_wtn_raw = float(np.sum(mat[1:, 0]))
-        away_wtn_raw = float(np.sum(mat[0, 1:]))
-
-        # Scraped: cross home WTN history with away nil-rate (and vice-versa)
-        h_wtn_r = hs.get('wtn_rate', 0.18); h_nil_r = hs.get('nil_rate', 0.25)
-        a_wtn_r = as_.get('wtn_rate', 0.18); a_nil_r = as_.get('nil_rate', 0.25)
-        team_home_wtn = (h_wtn_r + a_nil_r * 0.55) / 1.55   # weighted avg, both cues
-        team_away_wtn = (a_wtn_r + h_nil_r * 0.55) / 1.55
-
-        # H2H: home team wins outright AND opponent didn't score (no BTTS)
-        if h2h.get('games', 0) >= 3:
-            h2h_no_btts = max(0.0, 1.0 - h2h.get('gg', 0.50))
-            h2h_home_wtn = h2h.get('hw', 0.45) * h2h_no_btts
-            h2h_away_wtn = h2h.get('aw', 0.28) * h2h_no_btts
-        else:
-            # League baseline ≈ 16-18% WTN per side in major leagues
-            h2h_home_wtn = 0.18
-            h2h_away_wtn = 0.14
-
-        # Weighted blend — same 55/30/15 as OV1.5 / BTTS
-        home_wtn_raw = home_wtn_raw * 0.55 + team_home_wtn * 0.30 + h2h_home_wtn * 0.15
-        away_wtn_raw = away_wtn_raw * 0.55 + team_away_wtn * 0.30 + h2h_away_wtn * 0.15
-
-        # Engine signals — amplify each side based on real defensive/attacking form
-        h_wtn_factor = 1.0
-        a_wtn_factor = 1.0
-        if hs.get('cs_streak', 0) >= 2: h_wtn_factor *= 1.12
-        if as_.get('cs_streak', 0) >= 2: a_wtn_factor *= 1.12
-        if h_clean: h_wtn_factor *= 1.08
-        if a_clean: a_wtn_factor *= 1.08
-        if h_inform and not a_inform: h_wtn_factor *= 1.06
-        if a_inform and not h_inform: a_wtn_factor *= 1.06
-        if a_drought:                  h_wtn_factor *= 1.06   # opponent struggling to score
-        if h_drought:                  a_wtn_factor *= 1.06
-        if h_leaky: h_wtn_factor *= 0.85                       # leaky D destroys WTN
-        if a_leaky: a_wtn_factor *= 0.85
-
-        # ── WTN TRAP DAMPENER ──────────────────────────────────────────────
-        # When defensive-trap signals are strong (defensive league + big-game
-        # + park-the-bus + tight H2H), WTN should NOT confidently pick the
-        # favourite — the real likely outcome is 0-0. Dampen both sides and
-        # let "Neither WTN" surface naturally. Goal-fest context (trap < 0)
-        # leaves WTN factors untouched (already calibrated upstream).
-        trap_sig = self.trap_score(hs, as_, h_xg, a_xg, lg_ov25, h2h, is_derby)
-        if trap_sig > 0.20:
-            dampen = 1.0 - min(0.45, (trap_sig - 0.20) * 1.2)
-            h_wtn_factor *= dampen
-            a_wtn_factor *= dampen
-
-        home_wtn = max(0.0, min(0.95, home_wtn_raw * h_wtn_factor))
-        away_wtn = max(0.0, min(0.95, away_wtn_raw * a_wtn_factor))
-        no_wtn   = max(0.02, 1.0 - home_wtn - away_wtn)
-        # Renormalize defensively
-        s = home_wtn + away_wtn + no_wtn
-        if s > 0: home_wtn/=s; away_wtn/=s; no_wtn/=s
-
-        # WTN decision — REVISED: do NOT require WTN to beat "Neither" (old logic almost
-        # never fired because no_wtn ≈ 0.60–0.70 in most matches).  Instead use a
-        # minimum absolute threshold (WTN_MIN_T ≈ 0.22) so WTN fires whenever one
-        # side has a meaningful clean-sheet-win probability.
-        # BTTS coherence: if BTTS=YES it is logically impossible to win to nil →
-        # force "Neither WTN" regardless of probabilities.
-        WTN_MIN_T = 0.22
-        if is_gg == "YES":
-            # BTTS YES → both teams expected to score → can't win to nil
-            wtn_pick = "NONE"; wtn_label = "Neither WTN"; wtn_prob = no_wtn
-        elif home_wtn >= away_wtn and home_wtn >= WTN_MIN_T:
-            wtn_pick = "HOME"; wtn_label = f"{home} WTN"; wtn_prob = home_wtn
-        elif away_wtn > home_wtn and away_wtn >= WTN_MIN_T:
-            wtn_pick = "AWAY"; wtn_label = f"{away} WTN"; wtn_prob = away_wtn
-        else:
-            wtn_pick = "NONE"; wtn_label = "Neither WTN"; wtn_prob = no_wtn
-
-        # ── Correct Score ranking — FORM + H2H + ELO + DEFENCE driven ──
-        # Foundation: DC matrix base probability (already form/Elo/H2H-weighted via lambdas).
-        # Then we layer on EXPLICIT engine signals so the ranking visibly reflects:
-        #   • Form trajectory (closeness to rounded expected goals)
-        #   • H2H tendency  (does total goals match historical H2H avg)
-        #   • Win direction (alignment with the 1X2 leading side after Elo/H2H blend)
-        #   • Defensive solidity (clean sheet streak, elite venue defence)
-        #   • Momentum (in-form teams score more, drought teams score less)
-        h_target  = round(h_xg)
-        a_target  = round(a_xg)
-        h2h_w     = min(1.0, h2h['games'] / 6.0) if h2h['games'] >= 3 else 0.0
-        h2h_total = h2h['avg_goals'] if h2h['games'] >= 3 else (h_xg + a_xg)
-        h_clean   = (hs['cs_streak']  >= 2) or (hs['venue_conceded']  < 0.85)
-        a_clean   = (as_['cs_streak'] >= 2) or (as_['venue_conceded'] < 0.85)
-        h_inform  = hs['momentum']  >= 0.65
-        a_inform  = as_['momentum'] >= 0.65
-        h_drought = (hs['drought']  >= 0.6) or (hs['last3_scored']  < 0.6)
-        a_drought = (as_['drought'] >= 0.6) or (as_['last3_scored'] < 0.6)
-
-        # GD trajectory differential → expected goal margin (h - a) signal
-        gdt_h     = hs.get('gd_trajectory',  0.0)
-        gdt_a     = as_.get('gd_trajectory', 0.0)
-        gdt_diff  = gdt_h - gdt_a
-        gdt_margin_target = round(gdt_diff)
-
-        scores = []
-        for h in range(mg+1):
-            for a in range(mg+1):
-                base = float(mat[h, a])
-                if base <= 0.0005: continue
-                p = base
-
-                # 1. Form-trajectory match — soft bias toward (round(λH), round(λA)).
-                # Softened so the matrix's natural high-score probability isn't crushed
-                # in genuinely high-scoring fixtures (bayern xG 4-1 etc.).
-                d = abs(h - h_target) + abs(a - a_target)
-                form_boost = 1.0 / (1.0 + d * 0.18)        # 1.00, 0.85, 0.74, 0.65, 0.58…
-                p *= (0.78 + 0.22 * form_boost)            # range: 0.78 – 1.00 (was 0.55–1.00)
-
-                # 2. H2H tendency — boost scorelines whose total matches historical H2H total
-                if h2h_w > 0:
-                    tg = h + a
-                    h2h_match = math.exp(-abs(tg - h2h_total) * 0.40)
-                    p *= (1.0 + h2h_w * 0.30 * (h2h_match - 0.60))
-
-                # 3. WIN-DIRECTION ALIGNMENT — this is the primary coherence lever that
-                # ensures the correct-score top picks AGREE with the engine's DC call.
-                # We use a relative-alignment formula: how likely is THIS cell's direction
-                # relative to the dominant outcome?  1.0 = perfect agreement, → 1.45;
-                # total contradiction → 0.55.  Spread ~2.6×, strong enough to hold against
-                # form/H2H/GDT nudges above.
-                dominant = max(hw, dr, aw)
-                if h > a:   cell_dir_prob = hw
-                elif a > h: cell_dir_prob = aw
-                else:       cell_dir_prob = dr
-                relative = cell_dir_prob / dominant        # 0 → 1.0
-                p *= (0.55 + 0.90 * relative)              # range: 0.55 – 1.45
-
-                # Draw-led market coherence. When Draw is the strongest 1X2
-                # outcome by a meaningful margin, equal-score cells deserve a
-                # modest lift over adjacent 1-goal wins. Without this, the
-                # independent xG/goal-total nudges can make a 2-1 near-miss
-                # outrank the 2-2 or 1-1 draw that the market actually favors.
-                if dr >= max(hw, aw) and (dr - max(hw, aw)) >= 0.04:
-                    if h == a:
-                        p *= 1.12
-                        # When the fixture is clearly open (high combined xG
-                        # or high-scoring H2H), prefer the draw score that
-                        # matches that goal environment. Otherwise the
-                        # generic Poisson mode can choose 1-1 over 2-2 by a
-                        # tiny margin even when the game profile says 2-2.
-                        high_goal_context = (
-                            h_xg + a_xg >= 3.40
-                            or h2h_total >= 3.60
-                            or (ov15_yes and lg_avg_goals >= 2.85)
-                        )
-                        if high_goal_context and (h + a) >= 3:
-                            p *= 1.08
-                    elif abs(h - a) == 1:
-                        p *= 0.96
-
-                # 4. Clean sheet bonus for elite defences / CS streaks
-                if a == 0 and h_clean: p *= 1.15
-                if h == 0 and a_clean: p *= 1.15
-
-                # 5. Momentum boost — in-form teams more likely to score 2+
-                if h >= 2 and h_inform: p *= 1.08
-                if a >= 2 and a_inform: p *= 1.08
-
-                # 6. Drought penalty — struggling teams less likely to score 2+
-                if h >= 2 and h_drought: p *= 0.88
-                if a >= 2 and a_drought: p *= 0.88
-
-                # 7. GD-Trajectory MARGIN ALIGNMENT — softened so high-scoring matrix
-                # results aren't trapped by "expected margin from form." If matrix
-                # shows 3-2 likely (close margin) and form expects margin=3, we still
-                # let 3-2 be ranked competitively rather than crushing it.
-                margin = h - a
-                margin_diff = abs(margin - gdt_margin_target)
-                gdt_factor = math.exp(-margin_diff * 0.35)        # 1.00, 0.70, 0.50, 0.35…
-                p *= (0.86 + 0.28 * gdt_factor)                   # range: 0.86 – 1.14 (was 0.75–1.25)
-
-                # 8. MARKET-COHERENCE ENFORCEMENT — each market must tell the SAME
-                # story.  Previous nudges (±7%) were too weak and could be overridden
-                # by form/GDT/H2H above.  New multipliers are enforcement-level:
-                #   - Agreement  → 1.30–1.40× lift
-                #   - Contradiction → 0.55–0.65× penalty
-                # Net discrimination from best to worst case: ~2.5×.
-                btts_cell = (h >= 1 and a >= 1)
-                # Use the already-decided market labels (same thresholds as the API:
-                # GG_T=0.45, OV15_T=0.72) — do NOT re-derive from raw probability
-                # with a hard 0.50 cutoff, that creates contradictions.
-                btts_yes  = (is_gg   == "YES")
-                ov15_yes  = (is_ov15 == "YES")
-
-                # 8a. BTTS coherence — strengthened multipliers so bivariate-Poisson
-                # raw probabilities cannot override the market signal.
-                # Ratio YES_cell / NO_cell = 1.45/0.45 = 3.2×  (was 1.35/0.60 = 2.25×)
-                # Ratio NO_clean / NO_btts = 1.50/0.50 = 3.0×  (was 1.30/0.70 = 1.86×)
-                if btts_yes and btts_cell:           p *= 1.45  # YES + both score ✓
-                elif btts_yes and not btts_cell:     p *= 0.45  # YES + clean sheet ✗
-                elif not btts_yes and not btts_cell: p *= 1.50  # NO + clean sheet ✓
-                else:                                p *= 0.50  # NO + both score ✗
-
-                # 8b. OV1.5 coherence
-                tg_cell = h + a
-                if ov15_yes and tg_cell >= 2:        p *= 1.25  # OV + 2+ goals ✓
-                elif ov15_yes and tg_cell < 2:       p *= 0.55  # OV + 0-1 total ✗
-                elif not ov15_yes and tg_cell < 2:   p *= 1.28  # UN + 0-1 total ✓
-                else:                                p *= 0.72  # UN + 2+ goals ✗
-
-                # 8c. WTN coherence — Win-to-Nil pick must show in top scores
-                if wtn_pick == 'HOME':
-                    if h >= 1 and a == 0:  p *= 1.40  # home scores, away nil ✓
-                    elif a >= 1:           p *= 0.65  # away scores → contradicts WTN ✗
-                elif wtn_pick == 'AWAY':
-                    if a >= 1 and h == 0:  p *= 1.40  # away scores, home nil ✓
-                    elif h >= 1:           p *= 0.65  # home scores → contradicts WTN ✗
-                # wtn_pick == 'NONE' → neutral, no adjustment
-
-                # 9. PER-LEAGUE SCORE DISTRIBUTION PRIOR — every league has a
-                # characteristic goal-total distribution (Serie A: tight, 1-0 / 0-0
-                # dominant; Bundesliga: open, 3-1 / 2-1 dominant). We apply a gentle
-                # Gaussian nudge centred on the league's historical avg goals per game.
-                # Cells whose total is close to lg_avg_goals get a small lift; extreme
-                # totals (e.g. 5-4 in Italy) get a mild dampening. Strength: ±7%.
-                total_dev = abs((h + a) - lg_avg_goals)
-                lg_prior  = math.exp(-total_dev * 0.18)           # Gaussian centred on avg
-                p *= (0.93 + 0.14 * lg_prior)                     # 0.93 – 1.07 range
-
-                scores.append(((h, a), p))
-
-        total = sum(p for _, p in scores)
-        if total > 0: scores = [(sc, p/total) for sc, p in scores]
-        scores.sort(key=lambda x: x[1], reverse=True)
-        top_sc = scores[0][0] if scores else (1, 1)
-        top6   = scores[:6]   if len(scores) >= 6 else scores
-
-        # ── DC label FINAL OVERRIDE — follow top correct score direction ──────
-        # The DC probability values (dc_h, dc_a) are still used for confidence
-        # scoring and coherence checks. But the LABEL must agree with the top
-        # correct score so every market tells the same directional story.
-        # Example: if dc_h < dc_a (structural Away/Draw) but the correct score
-        # model tops out at 2-1 home win, we show "Home/Draw" — the market that
-        # covers the predicted outcome — not a contradictory "Away/Draw".
-        ts_h, ts_a = top_sc
-        if ts_h > ts_a:
-            dc_label = f"Home/Draw{venue_note}"; dc_prob = dc_h
-        elif ts_a > ts_h:
-            dc_label = f"Away/Draw{venue_note}"; dc_prob = dc_a
-        # ts_h == ts_a: draw top score — keep whichever dc_label was set above
-        #               (the original probability-based draw/home-draw/away-draw)
-
-        # ── SMART HEADLINE MARKET ───────────────────────────────────────────
-        # Double Chance is useful for genuinely tight score distributions, not
-        # for every fixture. Treat the top three scorelines as the match's
-        # practical forecast: a tight 0/1-goal margin supports DC, a leading
-        # draw score supports Draw, and a clear margin supports a straight win.
-        top3 = top6[:3]
-        close_score_count = sum(
-            1 for sc, _ in top3 if abs(sc[0] - sc[1]) <= 1
-        )
-        # Two of the top three is enough to identify a tight-score cluster.
-        # This correctly handles profiles such as 1-2, 1-3, 2-3: the middle
-        # score is wider, but the surrounding likely outcomes are both close.
-        close_score_shape = len(top3) >= 3 and close_score_count >= 2
-        if close_score_shape:
-            draw_score_weight = sum(p for (sc, p) in top3 if sc[0] == sc[1])
-            home_score_weight = sum(p for (sc, p) in top3 if sc[0] > sc[1])
-            away_score_weight = sum(p for (sc, p) in top3 if sc[1] > sc[0])
-            if draw_score_weight >= max(home_score_weight, away_score_weight):
-                dc_label = "Draw"
-                dc_prob = dr
-            # Otherwise retain the probability-leading Home/Draw or Away/Draw.
-        else:
-            if hw >= dr and hw >= aw:
-                dc_label = f"{home} Win"
-                dc_prob = hw
-            elif aw >= hw and aw >= dr:
-                dc_label = f"{away} Win"
-                dc_prob = aw
-            else:
-                dc_label = "Draw"
-                dc_prob = dr
-
-        return {
-            "hw": hw, "dr": dr, "aw": aw,
-            "dc_label": dc_label, "dc_prob": dc_prob,
-            "is_gg": is_gg, "gg_prob": gg_prob,
-            "is_ov15": is_ov15, "ov15_prob": ov15_prob,
-            "wtn_label": wtn_label, "wtn_prob": wtn_prob, "wtn_pick": wtn_pick,
-            "top_sc": top_sc, "top6": top6,
-        }
+        return hw, dr, aw
 
     # ── CONFLICT FLAGS ────────────────────────────────────────────────────────
     def conflict_flags(self, hs, as_, h2h, is_derby, home, away,
@@ -1683,93 +1250,8 @@ class OracleX:
 
         return cf
 
-    # ── ENGINE CONFIDENCE SCORE ───────────────────────────────────────────────
-    def compute_confidence(self, hs, as_, h2h, mk, is_derby,
-                           cf, h_xg, a_xg, lg_ov25,
-                           elo_hw: float, elo_aw: float) -> tuple[int, str]:
-        """
-        Compute a 0-100 meta-score measuring how reliably all signals AGREE,
-        not which way the prediction goes.  High = signals are consistent and
-        data is rich; low = conflicting signals / thin data / derby chaos.
-
-        Returns (score: int, label: str).
-        """
-        score = 62  # league-average starting point
-
-        # ── DATA QUALITY ────────────────────────────────────────────────────
-        h_g = hs.get('games', 0); a_g = as_.get('games', 0)
-        if h_g >= 14 and a_g >= 14:  score += 10
-        elif h_g >= 8 and a_g >= 8:  score += 5
-        elif h_g < 4 or a_g < 4:     score -= 14
-
-        # ── H2H HISTORY ─────────────────────────────────────────────────────
-        h2h_games = h2h.get('games', 0)
-        if h2h_games >= 6:
-            score += 8
-            # H2H direction agrees with DC direction?
-            h2h_favours_home = h2h['hw'] >= h2h['aw']
-            dc_favours_home  = mk['hw'] >= mk['aw']
-            if h2h_favours_home == dc_favours_home: score += 4
-            else:                                   score -= 4
-        elif h2h_games >= 3:
-            score += 3
-
-        # ── ELO vs FORM DIRECTION ───────────────────────────────────────────
-        # If Elo and form agree on who the favourite is → confidence up
-        elo_home_fav  = elo_hw >= elo_aw
-        form_home_fav = mk['hw'] >= mk['aw']
-        if elo_home_fav == form_home_fav:  score += 7
-        else:                               score -= 6  # Elo and form disagree
-
-        # ── MARKET INTERNAL CONSENSUS ────────────────────────────────────────
-        # BTTS and OV1.5 should tell the same story (both YES or both NO)
-        if mk['is_gg'] == mk['is_ov15']:   score += 4
-        else:                               score -= 3  # unusual disagreement
-
-        # WTN confirming DC direction
-        wtn = mk.get('wtn_pick', 'NONE')
-        if (mk['hw'] > mk['aw'] and wtn == 'HOME') or \
-           (mk['aw'] > mk['hw'] and wtn == 'AWAY'): score += 3
-        # "Neither WTN" is neutral — don't penalise it
-
-        # ── DC CONVICTION ───────────────────────────────────────────────────
-        dc_p = mk['dc_prob']
-        if dc_p >= 0.82:   score += 7
-        elif dc_p >= 0.72: score += 3
-        elif dc_p < 0.55:  score -= 5
-
-        # ── CONFLICT FLAGS (each flag = one signal pulling a different way) ─
-        n_cf = len(cf)
-        if n_cf == 0:    score += 4
-        else:            score -= min(18, n_cf * 6)
-
-        # ── HIGH-UNCERTAINTY CONTEXTS ────────────────────────────────────────
-        if is_derby:       score -= 7   # derbies are inherently chaotic
-        trap = self.trap_score(hs, as_, h_xg, a_xg, lg_ov25, h2h, is_derby)
-        if trap > 0.40:    score -= 7   # strong defensive trap: outcome very open
-        elif trap < -0.45: score -= 4   # strong goal-fest: high-variance scorelines
-
-        # ── CORRECT SCORE CONVICTION ─────────────────────────────────────────
-        top6 = mk.get('top6', [])
-        if top6:
-            top_p = top6[0][1] if isinstance(top6[0], tuple) else top6[0].get('prob', 0.10)
-            if top_p >= 0.25:   score += 6   # top score very dominant
-            elif top_p >= 0.16: score += 3
-            elif top_p < 0.09:  score -= 4   # very flat distribution
-
-        score = max(32, min(96, score))
-        label = (
-            "HIGH"     if score >= 80
-            else "GOOD"     if score >= 65
-            else "MODERATE" if score >= 50
-            else "LOW"
-        )
-        return score, label
-
-    # ── RATING ────────────────────────────────────────────────────────────────
-    def rating(self, ov15_prob, dc_prob, cf, is_derby, thin) -> tuple[str, str, str, list]:
-        # Keep internal diagnostic flags available for rating, but don't expose
-        # implementation jargon or a generic "conflict" dump to users.
+    @staticmethod
+    def match_warnings(cf: list[str], thin: bool) -> list[str]:
         visible_markers = (
             "only ", "very poor form", "Both defences elite",
             "Low-scoring H2H history", "Derby match",
@@ -1779,40 +1261,7 @@ class OracleX:
         wl = [warning for warning in cf if any(marker in warning for marker in visible_markers)]
         if thin:
             wl.append("Early-season sample is still developing")
-        cap = "GOOD" if thin else "LOCK"
-
-        combined = (ov15_prob * 0.45) + (dc_prob * 0.55)
-        # These notes are evidence/context, not uncertainty by themselves:
-        # rest, poor form, a form gap, and thin early-season samples explain
-        # why the model leans one way. Only genuine signal conflict should
-        # make a prediction RISKY or TRAP.
-        conflict_markers = (
-            "Elo and form models disagree",
-            "structural favourite but poor recent form",
-            "Derby match",
-            "upset risk",
-        )
-        true_conflicts = [
-            warning for warning in cf
-            if any(marker in warning for marker in conflict_markers)
-        ]
-
-        # A long warning list is not automatically a trap. Reserve TRAP for
-        # genuine directional conflict plus a weak market.
-        if len(true_conflicts) >= 2 and (combined < 0.72 or dc_prob < 0.70):
-            return "TRAP", "🚨", "Model uncertainty is elevated", wl
-        if len(true_conflicts) >= 1:
-            return ("RISKY", "⚠️", "Signals need care", wl) if combined >= C.GOOD_T \
-                else ("RISKY", "⚠️", "Model uncertainty is elevated", wl)
-        if combined >= C.LOCK_T:
-            r = cap
-            return r, ("🔒" if r == "LOCK" else "💪"), "Strong signal", wl
-        elif combined >= C.GOOD_T:
-            return "GOOD", "💪", "Good signal", wl
-        elif combined >= 0.58:
-            return "RISKY", "⚠️", "Moderate signal", wl
-        else:
-            return "RISKY", "⚠️", "Weak signal", wl
+        return wl
 
     # ── FORM SEQUENCE ─────────────────────────────────────────────────────────
     def _form_seq(self, df: 'pd.DataFrame | None', team: str) -> list:
@@ -1899,37 +1348,32 @@ class OracleX:
         if is_simulation:
             cur_h, com_h = self.fetch(hl_sim)
             cur_a, com_a = self.fetch(al_sim)
-            if com_h is None and com_a is None:
+            if com_h is None or com_a is None:
                 return None, f"Could not fetch data for leagues '{hl_sim}' / '{al_sim}'"
             cur_h = cur_h if cur_h is not None else com_h
             cur_a = cur_a if cur_a is not None else com_a
-            com_h = com_h if com_h is not None else cur_h
-            com_a = com_a if com_a is not None else cur_a
             hs  = self.team_stats(cur_h, com_h, home, True)
             as_ = self.team_stats(cur_a, com_a, away, False)
             home_form = self._form_seq(cur_h, home)
             away_form = self._form_seq(cur_a, away)
-            combined = com_h
-            lg_ov15 = (C.LEAGUE_OV15.get(hl_sim, C.LEAGUE_OV15["default"]) +
-                       C.LEAGUE_OV15.get(al_sim, C.LEAGUE_OV15["default"])) / 2
+            combined = pd.concat([com_h, com_a], ignore_index=True).sort_values("Date")
             lg_ov25 = (C.LEAGUE_OV25.get(hl_sim, C.LEAGUE_OV25["default"]) +
                        C.LEAGUE_OV25.get(al_sim, C.LEAGUE_OV25["default"])) / 2
             lfs = hl_sim
-            elo = self.get_merged_elo(hl_sim, al_sim)
         elif is_ucl:
             hl = self.detect_league(home) or "england"
             al = self.detect_league(away) or "england"
             cur_h, com_h = self.fetch(hl)
             cur_a, com_a = self.fetch(al)
-            if com_h is None and com_a is None:
+            if com_h is None or com_a is None:
                 return None, "Could not fetch data for UCL teams"
             hs  = self.team_stats(cur_h, com_h, home, True)
             as_ = self.team_stats(cur_a, com_a, away, False)
             home_form = self._form_seq(cur_h if cur_h is not None else com_h, home)
             away_form = self._form_seq(cur_a if cur_a is not None else com_a, away)
-            combined = com_h if com_h is not None else com_a
-            lg_ov15 = 0.76; lg_ov25 = C.LEAGUE_OV25["ucl"]; lfs = "ucl"
-            elo = self.get_elo(hl)   # use home team's league elo as proxy
+            combined = (com_h if hl == al else
+                        pd.concat([com_h, com_a], ignore_index=True).sort_values("Date"))
+            lg_ov25 = C.LEAGUE_OV25["ucl"]; lfs = "ucl"
         else:
             cur, combined = self.fetch(league)
             if combined is None:
@@ -1938,11 +1382,15 @@ class OracleX:
             as_ = self.team_stats(cur, combined, away, False)
             home_form = self._form_seq(cur if cur is not None else combined, home)
             away_form = self._form_seq(cur if cur is not None else combined, away)
-            lg_ov15 = C.LEAGUE_OV15.get(league, C.LEAGUE_OV15["default"])
             lg_ov25 = C.LEAGUE_OV25.get(league, C.LEAGUE_OV25["default"])
             lfs = league
-            elo = self.get_elo(league)
 
+        if not hs["found"] or not as_["found"]:
+            missing = ", ".join(team for team, stats in ((home, hs), (away, as_)) if not stats["found"])
+            return None, f"No completed match history for {missing} in the selected leagues."
+
+        # Use the same result snapshot for team statistics and Elo.
+        elo = self.build_elo(combined)
         thin = hs['games'] < 8 or as_['games'] < 8
         h2h      = self.h2h_stats(combined, home, away)
         h2h_recs = self._h2h_records(combined, home, away)
@@ -1972,28 +1420,31 @@ class OracleX:
         # STEP 7 — Elo-adjusted lambdas
         h_xg, a_xg = self.elo_adjust_lambda(h_xg, a_xg, elo, home, away)
 
+        shot_rates = None
+        if (self.shot_history_weight and not (is_simulation or is_ucl)
+                and (self.shot_history_leagues is None or league in self.shot_history_leagues)):
+            # Both teams share these league baselines. Cross-league simulations
+            # keep their existing strength calculation.
+            shot_rates = estimate_goal_rates(combined, home, away)
+            if shot_rates is not None:
+                shot_home, shot_away = shot_rates
+                h_xg += self.shot_history_weight * (shot_home - h_xg)
+                a_xg += self.shot_history_weight * (shot_away - a_xg)
+
         h_xg = max(min(h_xg, C.MAX_GOALS), C.MIN_XG)
         a_xg = max(min(a_xg, C.MAX_GOALS), C.MIN_XG)
 
         # STEP 8 — Bivariate Poisson correct-score matrix
         # (Karlis & Ntzoufras 2003 — supersedes the legacy DC tau model)
-        mat, mg = self.build_matrix(h_xg, a_xg, hs, as_, is_derby_m, lg_ov25, h2h)
+        mat, _ = self.build_matrix(h_xg, a_xg, hs, as_, is_derby_m, lg_ov25, h2h)
 
-        # STEP 9 — Markets (H2H + Elo blended)
-        lg_avg_goals = C.LEAGUE_AVG_GOALS.get(lfs, C.LEAGUE_AVG_GOALS["default"])
-        mk = self.compute_markets(mat, mg, adv, lg_ov15, lg_ov25, h2h, elo, home, away,
-                                  h_xg, a_xg, hs, as_, is_derby_m, lg_avg_goals)
+        hw, dr, aw = self.outcome_probabilities(mat, h2h, elo, home, away, h_xg, a_xg, hs, as_)
+        flags = self.conflict_flags(hs, as_, h2h, is_derby_m, home, away, h_xg, a_xg, elo)
+        match_warnings = self.match_warnings(flags, thin)
 
-        # STEP 10 — Conflict flags (includes Elo/model disagreement detection)
-        cf = self.conflict_flags(hs, as_, h2h, is_derby_m, home, away, h_xg, a_xg, elo)
-
-        # STEP 11 — Rating
-        rat, remoji, _, wl = self.rating(mk['ov15_prob'], mk['dc_prob'], cf, is_derby_m, thin)
-
-        # STEP 12 — Story
+        # Explain the matchup using form, Elo and venue context.
         sp = []
         hm = hs['momentum']; am = as_['momentum']
-        elo_hw, _, elo_aw = elo.win_prob(home, away)
         elo_h_rating = round(elo.get(home))
         elo_a_rating = round(elo.get(away))
         gap = hm - am
@@ -2012,10 +1463,6 @@ class OracleX:
         elif adv > 0.03: sp.append(f"{home} edges venue")
         elif adv < -0.10: sp.append(f"{away} dominates venue")
         elif adv < -0.03: sp.append(f"{away} edges venue")
-        ot = mk['top_sc'][0] + mk['top_sc'][1]
-        if ot >= 4: sp.append("High-scoring game expected")
-        elif ot >= 3: sp.append("Goals expected")
-        elif ot == 0: sp.append("Tight tactical game")
         # GD trajectory narrative — the killer form signal
         gdt_h_val = hs.get('gd_trajectory', 0.0)
         gdt_a_val = as_.get('gd_trajectory', 0.0)
@@ -2030,51 +1477,29 @@ class OracleX:
         if not sp: sp.append("Evenly matched")
         story = ". ".join(sp[:4])
 
-        top_scores = [{"h": sc[0], "a": sc[1], "prob": round(p, 4)}
-                      for sc, p in mk['top6']]
-
-        # STEP 13 — Engine confidence score (0-100 meta-signal: signal agreement + data richness)
-        confidence_score, confidence_label = self.compute_confidence(
-            hs, as_, h2h, mk, is_derby_m, cf, h_xg, a_xg, lg_ov25, elo_hw, elo_aw
-        )
-
         return {
             "game":            f"{home} vs {away}",
             "modelVersion":    MODEL_VERSION,
-            "dataAsOf":        datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
+            "dataAsOf":        combined["Date"].max().date().isoformat(),
             "sampleDepth":     {"homeMatches": hs.get("games", 0), "awayMatches": as_.get("games", 0), "h2hMatches": h2h.get("games", 0)},
             "calibrationStatus": "FOUNDATION_PENDING_OUT_OF_SAMPLE_REPORT",
             "evidenceNote":    "Probabilities are model estimates, not guarantees.",
-            "rating":          rat,
-            "emoji":           remoji,
-            "dc":              mk['dc_label'],
-            "dcProb":          round(mk['dc_prob'], 4),
-            "ov15":            mk['is_ov15'],
-            "ov15Prob":        round(mk['ov15_prob'], 4),
-            "wtn":             mk['wtn_label'],
-            "wtnProb":         round(mk['wtn_prob'], 4),
-            "wtnPick":         mk['wtn_pick'],
-            "gg":              mk['is_gg'],
-            "ggProb":          round(mk['gg_prob'], 4),
+            "shotHistoryUsed": shot_rates is not None,
             "story":           story,
-            "warnings":        wl,
-            "tiebreaker":      round(adv, 4),
+            "warnings":        match_warnings,
             "hXg":             round(h_xg, 3),
             "aXg":             round(a_xg, 3),
-            "hw":              round(mk['hw'], 4),
-            "dr":              round(mk['dr'], 4),
-            "aw":              round(mk['aw'], 4),
+            "hw":              round(hw, 4),
+            "dr":              round(dr, 4),
+            "aw":              round(aw, 4),
             "isDerby":         is_derby_m,
             "isSimulation":    is_simulation,
             "h2hRecords":      h2h_recs,
             "h2hSummary":      {"hw": round(h2h['hw'],4), "dr": round(h2h['dr'],4), "aw": round(h2h['aw'],4), "games": h2h['games'], "avgGoals": round(h2h['avg_goals'],2)},
             "homeForm":        home_form,
             "awayForm":        away_form,
-            "topScores":       top_scores,
             "eloHome":         elo_h_rating,
             "eloAway":         elo_a_rating,
-            "confidence":      confidence_score,
-            "confidenceLabel": confidence_label,
         }, None
 
 
@@ -2082,7 +1507,10 @@ class OracleX:
 app  = Flask(__name__)
 CORS(app)
 
-predictor = OracleX()
+predictor = OracleX(
+    shot_history_weight=0.65,
+    shot_history_leagues=frozenset({"england", "spain", "germany"}),
+)
 
 
 @app.route("/health")
@@ -2150,9 +1578,29 @@ def table():
     return jsonify({"league": league, "season": _season_folder(_active_season), "updatedAt": datetime.utcnow().replace(microsecond=0).isoformat() + "Z", "table": standings})
 
 
+@app.route("/team-news")
+def match_team_news():
+    home = request.args.get("home", "").strip()
+    away = request.args.get("away", "").strip()
+    try:
+        day = date.fromisoformat(request.args.get("date", ""))
+    except ValueError:
+        return jsonify({"error": "A valid fixture date is required."}), 400
+    if not home or not away or len(home) > 100 or len(away) > 100:
+        return jsonify({"error": "Both fixture teams are required."}), 400
+    if request.args.get("league") != "england":
+        return jsonify({"status": "unsupported_league"})
+    try:
+        return jsonify(fixture_team_news(day, home, away))
+    except (requests.RequestException, ValueError, KeyError, TypeError, OverflowError):
+        return jsonify({"status": "provider_unavailable"})
+
+
 @app.route("/predict", methods=["POST"])
 def predict():
-    body          = request.get_json(force=True, silent=True) or {}
+    body = request.get_json(force=True, silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "Expected a JSON object."}), 400
     league        = str(body.get("league",      "")).strip().lower()
     home          = str(body.get("home",        "")).strip()
     away          = str(body.get("away",        "")).strip()
@@ -2162,13 +1610,21 @@ def predict():
     is_sim        = bool(home_league and away_league and home_league != away_league)
     if not home or not away:
         return jsonify({"error": "home, away required"}), 400
+    if home.casefold() == away.casefold():
+        return jsonify({"error": "Select two different teams."}), 400
     if not is_sim and not league:
         return jsonify({"error": "league required (or homeLeague + awayLeague for simulation)"}), 400
     effective_league = league or home_league or "england"
     result, err = predictor.analyze(effective_league, home, away, is_derby_flag, home_league, away_league)
     if err or result is None:
         return jsonify({"error": err or "Analysis failed"}), 500
-    return jsonify(result)
+    match_fields = (
+        "game", "modelVersion", "dataAsOf", "sampleDepth", "calibrationStatus",
+        "evidenceNote", "shotHistoryUsed", "story", "warnings", "hXg", "aXg", "hw", "dr", "aw",
+        "isDerby", "isSimulation", "h2hRecords", "h2hSummary", "homeForm",
+        "awayForm", "eloHome", "eloAway",
+    )
+    return jsonify({field: result[field] for field in match_fields})
 
 
 if __name__ == "__main__":

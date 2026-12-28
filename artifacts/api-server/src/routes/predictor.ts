@@ -47,6 +47,21 @@ router.get("/table", async (req, res) => {
   }
 });
 
+router.get("/team-news", async (req, res) => {
+  const params = new URLSearchParams();
+  for (const key of ["league", "date", "home", "away"]) {
+    const value = req.query[key];
+    if (typeof value === "string") params.set(key, value);
+  }
+  try {
+    const { status, data } = await proxyToPython(`/team-news?${params}`);
+    res.status(status).json(data);
+  } catch (err) {
+    req.log.error({ err }, "Failed to reach team news service");
+    res.status(503).json({ status: "provider_unavailable" });
+  }
+});
+
 router.post("/predict", async (req, res) => {
   try {
     const { status, data } = await proxyToPython("/predict", {

@@ -96,6 +96,44 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /team-news:
+    get:
+      operationId: getFixtureTeamNews
+      tags: [predictor]
+      summary: Get pre-kickoff Premier League lineups and player availability
+      parameters:
+        - in: query
+          name: league
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: date
+          required: true
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: home
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: away
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Pre-kickoff team news or the reason it is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamNewsResponse"
+        "400":
+          description: Invalid fixture query
+        "503":
+          description: Unable to reach the predictor
   /auth/user:
     get:
       tags: [Auth]
@@ -221,38 +259,15 @@ components:
           type: string
         evidenceNote:
           type: string
-        rating:
-          type: string
-          enum: [LOCK, GOOD, RISKY, TRAP]
-        emoji:
-          type: string
-        dc:
-          type: string
-        dcProb:
-          type: number
-        ov15:
-          type: string
-        ov15Prob:
-          type: number
-        wtn:
-          type: string
-        wtnProb:
-          type: number
-        wtnPick:
-          type: string
-          enum: [HOME, AWAY, NONE]
-        gg:
-          type: string
-        ggProb:
-          type: number
+        shotHistoryUsed:
+          type: boolean
+          description: Whether past shots on target contributed to the expected goals.
         story:
           type: string
         warnings:
           type: array
           items:
             type: string
-        tiebreaker:
-          type: number
         hXg:
           type: number
         aXg:
@@ -265,37 +280,67 @@ components:
           type: number
         isDerby:
           type: boolean
-        confidence:
-          type: integer
-          description: Engine confidence score 0-100. Measures signal agreement and data quality.
-        confidenceLabel:
-          type: string
-          enum: [HIGH, GOOD, MODERATE, LOW]
-          description: Human-readable confidence tier.
       required:
         - game
-        - rating
-        - emoji
-        - dc
-        - dcProb
-        - ov15
-        - ov15Prob
-        - wtn
-        - wtnProb
-        - wtnPick
-        - gg
-        - ggProb
         - story
         - warnings
-        - tiebreaker
         - hXg
         - aXg
         - hw
         - dr
         - aw
         - isDerby
-        - confidence
-        - confidenceLabel
+    TeamNewsResponse:
+      oneOf:
+        - type: object
+          required: [status, source, fixtureId, kickoffAt, observedAt, teams]
+          properties:
+            status:
+              const: available
+            source:
+              type: string
+            fixtureId:
+              type: integer
+            kickoffAt:
+              type: string
+              format: date-time
+            observedAt:
+              type: string
+              format: date-time
+            teams:
+              type: array
+              items:
+                type: object
+                required: [side, team, startingXI, availability]
+                properties:
+                  side:
+                    type: string
+                    enum: [home, away]
+                  team:
+                    type: string
+                  startingXI:
+                    type: array
+                    items:
+                      type: string
+                  availability:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, status]
+                      properties:
+                        name:
+                          type: string
+                        status:
+                          type: string
+                          enum: [Missing Fixture, Questionable]
+                        reason:
+                          type: [string, "null"]
+        - type: object
+          required: [status]
+          properties:
+            status:
+              type: string
+              enum: [not_configured, not_reported, fixture_unavailable, provider_unavailable, unsupported_league, outside_window]
     LeaguesResponse:
       type: object
       properties:
