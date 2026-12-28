@@ -89,7 +89,7 @@ export function PredictionCard({ data, homeName, awayName }: PredictionCardProps
     <div ref={cardRef} className="w-full max-w-4xl mx-auto space-y-4">
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="min-w-0 break-words font-display text-xl font-extrabold tracking-tight">{homeName} vs {awayName}</h2>
+        <h2 className="text-lg font-semibold">{homeName} vs {awayName}</h2>
         <div className="flex flex-col items-end gap-1.5 shrink-0">
           {/* Tags */}
           <div className="flex items-center gap-1.5 flex-wrap justify-end">
@@ -150,9 +150,9 @@ export function PredictionCard({ data, homeName, awayName }: PredictionCardProps
           <div className="flex justify-between items-center text-center gap-4">
 
             {/* Home team */}
-            <div className="min-w-0 flex-1">
+            <div className="flex-1">
               <p className="text-[10px] text-muted-foreground uppercase tracking-widest mb-1">Home</p>
-              <p className="text-sm font-bold text-foreground break-words">{homeName}</p>
+              <p className="text-sm font-bold text-foreground truncate">{homeName}</p>
               <FormDots form={data.homeForm} side="home" />
               <p className="mt-2 text-3xl font-black text-primary font-display">{data.hXg.toFixed(2)}</p>
               <p className="text-[10px] text-muted-foreground font-medium mt-0.5 uppercase tracking-widest">xG</p>
@@ -164,9 +164,9 @@ export function PredictionCard({ data, homeName, awayName }: PredictionCardProps
             <div className="text-muted-foreground font-bold shrink-0">vs</div>
 
             {/* Away team */}
-            <div className="min-w-0 flex-1">
+            <div className="flex-1">
               <p className="text-[10px] text-muted-foreground uppercase tracking-widest mb-1">Away</p>
-              <p className="text-sm font-bold text-foreground break-words">{awayName}</p>
+              <p className="text-sm font-bold text-foreground truncate">{awayName}</p>
               <FormDots form={data.awayForm} side="away" />
               <p className="mt-2 text-3xl font-black text-accent font-display">{data.aXg.toFixed(2)}</p>
               <p className="text-[10px] text-muted-foreground font-medium mt-0.5 uppercase tracking-widest">xG</p>
@@ -236,10 +236,10 @@ export function PredictionCard({ data, homeName, awayName }: PredictionCardProps
                       initial={{ opacity: 0, x: -6 }}
                       animate={{ opacity: 1, x: 0 }}
                       transition={{ duration: 0.2, delay: i * 0.04 }}
-                      className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1.5 rounded-lg border border-border bg-muted/45 px-2.5 py-2 transition-colors sm:grid-cols-[6rem_minmax(0,1fr)_auto_minmax(0,1fr)] sm:gap-x-3 sm:px-3"
+                      className="flex items-center gap-3 px-3 py-2 rounded-lg bg-foreground/3 hover:bg-foreground/5 border border-border transition-colors"
                     >
-                      <span className="col-span-3 text-[11px] font-medium text-muted-foreground sm:col-span-1">{r.date}</span>
-                      <span className={cn("break-words text-right text-xs font-semibold", hWon ? "text-foreground" : "text-muted-foreground")}>{r.home}</span>
+                      <span className="text-[10px] text-muted-foreground font-medium w-20 shrink-0">{r.date}</span>
+                      <span className={cn("text-xs font-semibold flex-1 text-right truncate", hWon ? "text-foreground" : "text-muted-foreground")}>{r.home}</span>
                       <div className={cn(
                         "flex items-center gap-1 px-2.5 py-1 rounded-lg shrink-0 text-sm font-black font-display border",
                         isDraw ? "bg-muted border-border text-foreground"
@@ -250,7 +250,7 @@ export function PredictionCard({ data, homeName, awayName }: PredictionCardProps
                         <span className="text-muted-foreground text-xs font-bold">–</span>
                         <span>{r.ag}</span>
                       </div>
-                      <span className={cn("break-words text-xs font-semibold", aWon ? "text-foreground" : "text-muted-foreground")}>{r.away}</span>
+                      <span className={cn("text-xs font-semibold flex-1 truncate", aWon ? "text-foreground" : "text-muted-foreground")}>{r.away}</span>
                     </motion.div>
                   );
                 })}

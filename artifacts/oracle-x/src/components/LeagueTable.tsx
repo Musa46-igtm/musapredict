@@ -50,7 +50,7 @@ export function LeagueTable({ leagueId, leagueName }: LeagueTableProps) {
 
   return (
     <div className="w-full max-w-4xl mx-auto">
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+      <div className="flex items-end justify-between gap-4 mb-5">
         <div>
           <div className="flex items-center gap-2 text-primary mb-1">
             <Trophy className="w-4 h-4" />
@@ -71,22 +71,22 @@ export function LeagueTable({ leagueId, leagueName }: LeagueTableProps) {
           <div className="py-16 text-center px-6"><p className="text-sm text-destructive">{error}</p><button onClick={load} className="mt-4 text-xs text-primary hover:underline">Try again</button></div>
         ) : (
           <>
-            <div className="overflow-x-auto" tabIndex={0} aria-label={`${leagueName} standings`}>
-              <table className="w-full text-xs tabular-nums sm:text-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
                 <thead className="bg-foreground/5 text-[10px] uppercase tracking-wider text-muted-foreground">
-                  <tr>{["#", "Team", "P", "W", "D", "L", "GD", "Pts"].map((label) => <th key={label} scope="col" className={`px-1.5 py-2.5 sm:px-3 sm:py-3 font-bold ${label === "Team" ? "text-left" : "text-center"}`}>{label}</th>)}</tr>
+                  <tr>{["#", "Team", "P", "W", "D", "L", "GD", "Pts"].map((label) => <th key={label} className={`px-3 py-3 font-bold ${label === "Team" ? "text-left" : "text-center"}`}>{label}</th>)}</tr>
                 </thead>
                 <tbody>
                   {data?.table.map((row) => (
                     <tr key={row.team} className="border-t border-border hover:bg-foreground/4 transition-colors">
-                      <td className="px-1.5 py-2.5 sm:px-3 sm:py-3 text-center text-muted-foreground font-bold">{row.position}</td>
-                      <td className="px-1.5 py-2.5 sm:px-3 sm:py-3 text-left text-foreground font-semibold break-words">{row.team}</td>
-                      <td className="px-1.5 py-2.5 sm:px-3 sm:py-3 text-center text-foreground">{row.played}</td>
-                      <td className="px-1.5 py-2.5 sm:px-3 sm:py-3 text-center text-success">{row.won}</td>
-                      <td className="px-1.5 py-2.5 sm:px-3 sm:py-3 text-center text-foreground">{row.drawn}</td>
-                      <td className="px-1.5 py-2.5 sm:px-3 sm:py-3 text-center text-destructive">{row.lost}</td>
-                      <td className="px-1.5 py-2.5 sm:px-3 sm:py-3 text-center text-foreground">{row.goalDifference > 0 ? `+${row.goalDifference}` : row.goalDifference}</td>
-                      <td className="px-1.5 py-2.5 sm:px-3 sm:py-3 text-center text-primary font-black">{row.points}</td>
+                      <td className="px-3 py-3 text-center text-muted-foreground font-bold">{row.position}</td>
+                      <td className="px-3 py-3 text-left text-foreground font-semibold whitespace-nowrap">{row.team}</td>
+                      <td className="px-3 py-3 text-center text-foreground">{row.played}</td>
+                      <td className="px-3 py-3 text-center text-success">{row.won}</td>
+                      <td className="px-3 py-3 text-center text-foreground">{row.drawn}</td>
+                      <td className="px-3 py-3 text-center text-destructive">{row.lost}</td>
+                      <td className="px-3 py-3 text-center text-foreground">{row.goalDifference > 0 ? `+${row.goalDifference}` : row.goalDifference}</td>
+                      <td className="px-3 py-3 text-center text-primary font-black">{row.points}</td>
                     </tr>
                   ))}
                 </tbody>

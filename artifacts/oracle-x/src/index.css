@@ -30,7 +30,7 @@
   --color-destructive-foreground: hsl(var(--destructive-foreground));
 
   --font-sans: 'Inter', sans-serif;
-  --font-display: 'Manrope', 'Inter', sans-serif;
+  --font-display: 'Orbitron', 'Inter', sans-serif;
 
   --radius-sm: 0.25rem;
   --radius-md: 0.5rem;
@@ -118,27 +118,9 @@
   50% { box-shadow: 0 0 25px 2px hsl(var(--primary) / 0.8); }
 }
 
-@layer components {
-  /* Glass panel utility */
-  .glass-panel {
-    @apply bg-card text-card-foreground border border-border shadow-sm;
-  }
-
-  .icon-button {
-    @apply inline-flex size-11 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-foreground hover:bg-muted;
-  }
-
-  .section-wrap {
-    @apply mx-auto w-full max-w-6xl px-4 sm:px-8;
-  }
-
-  .field-tab {
-    @apply min-w-0 rounded-xl px-1 py-2.5 font-semibold transition-colors sm:px-4;
-  }
-
-  .hero-visual {
-    background: #0b2020;
-  }
+/* The original cards use the active theme's surface and border. */
+.glass-panel {
+  @apply bg-card/75 backdrop-blur-xl border border-border shadow-lg;
 }
 
 /* Keep motion tied to interactions. */

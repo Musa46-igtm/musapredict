@@ -1,3 +1,4 @@
+import React from "react";
 import { motion } from "framer-motion";
 import { formatProb } from "@/lib/utils";
 
@@ -10,30 +11,41 @@ interface StackedProbBarProps {
 }
 
 export function StackedProbBar({ hw, dr, aw, homeName, awayName }: StackedProbBarProps) {
-  const outcomes = [
-    { id: "home", label: `${homeName} win`, value: hw, color: "bg-primary" },
-    { id: "draw", label: "Draw", value: dr, color: "bg-muted-foreground" },
-    { id: "away", label: `${awayName} win`, value: aw, color: "bg-accent" },
-  ];
   return (
-    <div className="mt-5 min-w-0">
-      <div className="flex h-2 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-        {outcomes.map(({ id, value, color }) => (
-          <motion.div key={id} initial={{ width: 0 }} animate={{ width: `${value * 100}%` }}
-            className={color} transition={{ duration: 0.5, ease: "easeOut" }} />
-        ))}
+    <div className="w-full mt-4">
+      <div className="flex justify-between text-xs text-muted-foreground mb-2 uppercase font-medium">
+        <span>{homeName} Win</span>
+        <span>Draw</span>
+        <span>{awayName} Win</span>
       </div>
-      <ul className="mt-3 grid grid-cols-3 gap-2">
-        {outcomes.map(({ id, label, value, color }) => (
-          <li key={id} className="min-w-0 rounded-xl border border-border p-2 sm:p-3">
-            <span className="block break-words text-xs leading-tight text-muted-foreground">{label}</span>
-            <span className="mt-1 flex items-center gap-1.5 text-base font-bold tabular-nums sm:text-xl">
-              <span className={`size-1.5 shrink-0 rounded-full ${color}`} aria-hidden="true" />
-              {formatProb(value)}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <div className="h-3 w-full flex bg-muted rounded-full overflow-hidden border border-border shadow-inner">
+        <motion.div
+          initial={{ width: 0 }}
+          animate={{ width: `${hw * 100}%` }}
+          transition={{ duration: 1, ease: "easeOut" }}
+          className="h-full bg-primary"
+          title={`Home: ${formatProb(hw)}`}
+        />
+        <motion.div
+          initial={{ width: 0 }}
+          animate={{ width: `${dr * 100}%` }}
+          transition={{ duration: 1, delay: 0.1, ease: "easeOut" }}
+          className="h-full bg-muted-foreground"
+          title={`Draw: ${formatProb(dr)}`}
+        />
+        <motion.div
+          initial={{ width: 0 }}
+          animate={{ width: `${aw * 100}%` }}
+          transition={{ duration: 1, delay: 0.2, ease: "easeOut" }}
+          className="h-full bg-accent"
+          title={`Away: ${formatProb(aw)}`}
+        />
+      </div>
+      <div className="flex justify-between text-xs mt-1.5 text-muted-foreground">
+        <span>{formatProb(hw)}</span>
+        <span>{formatProb(dr)}</span>
+        <span>{formatProb(aw)}</span>
+      </div>
     </div>
   );
 }

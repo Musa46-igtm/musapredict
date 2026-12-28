@@ -119,12 +119,11 @@ interface TodayMatchesProps {
 
 // ── Main component ────────────────────────────────────────────────────────────
 export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
-  const [dayOffset, setDayOffset] = useState(0);
   const [cards, setCards] = useState<Record<string, CardState>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState("");
 
-  const date = lagosDate(dayOffset);
+  const date = lagosDate();
   const fixtureQuery = useQuery({
     queryKey: ["fixtures", date],
     staleTime: 120_000,
@@ -152,16 +151,6 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
   });
   const matches = fixtureQuery.data ?? [];
   const fetchMatches = () => void fixtureQuery.refetch();
-  const dayControls = (
-    <div aria-label="Fixture date" className="mb-5 inline-flex rounded-xl border border-border bg-muted p-1">
-      {["Today", "Tomorrow"].map((label, offset) => (
-        <button key={label} type="button" aria-pressed={dayOffset === offset}
-          className={cn("min-h-10 rounded-lg px-4 text-sm font-semibold", dayOffset === offset ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-card")}
-          onClick={() => setDayOffset(offset)}>{label}</button>
-      ))}
-    </div>
-  );
-
   const filteredMatches = matches?.filter(m => {
     if (!search.trim()) return true;
     const q = search.toLowerCase();
@@ -228,8 +217,7 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
   // ── Loading skeleton ───────────────────────────────────────────────────────
   if (fixtureQuery.isPending) {
     return (
-      <div className="w-full max-w-6xl mx-auto">
-        {dayControls}
+      <div className="w-full max-w-5xl mx-auto px-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3, 4, 5, 6].map((i) => (
             <div key={i} className="bg-card/40 border border-foreground/8 rounded-2xl p-5 animate-pulse">
@@ -249,8 +237,7 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
 
   if (fixtureQuery.isError) {
     return (
-      <div className="w-full max-w-6xl mx-auto">
-        {dayControls}
+      <div className="w-full max-w-md mx-auto text-center py-16 px-4">
         <GlassCard className="p-8 border-destructive/20">
           <p className="text-destructive font-medium mb-4">Could not load fixtures.</p>
           <button onClick={fetchMatches} className="inline-flex items-center gap-2 px-5 py-2.5 bg-primary/10 hover:bg-primary/20 border border-primary/20 rounded-xl text-primary text-sm font-semibold transition-colors">
@@ -263,28 +250,24 @@ export function TodayMatches({ onMathPredict }: TodayMatchesProps) {
 
   if (matches.length === 0) {
     return (
-      <div className="w-full max-w-6xl mx-auto">
-        {dayControls}
-        <div className="py-12 text-center">
+      <div className="w-full max-w-md mx-auto text-center py-20 px-4">
         <div className="w-16 h-16 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center mx-auto mb-4">
           <Calendar className="w-7 h-7 text-primary" />
         </div>
         <h3 className="text-lg font-bold text-foreground mb-2">No fixtures available</h3>
-        <p className="text-muted-foreground text-sm">No fixtures were listed in the feed for this day. You can still analyze a match in Predict.</p>
-        </div>
+        <p className="text-muted-foreground text-sm">No fixtures were listed in the feed for today. You can still analyze a match in Predict.</p>
       </div>
     );
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
-    <div className="w-full max-w-6xl mx-auto">
-      {dayControls}
+    <div className="w-full max-w-6xl mx-auto px-4">
       {/* Header + search */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 mb-4">
         <div className="flex items-center gap-2 shrink-0">
           <Calendar className="w-4 h-4 text-primary" />
-          <span className="text-sm font-semibold text-foreground">{dayOffset === 0 ? "Today’s fixtures" : "Tomorrow’s fixtures"}</span>
+          <span className="text-sm font-semibold text-foreground">Today's Fixtures</span>
           <span className="text-xs text-muted-foreground bg-foreground/6 px-2 py-0.5 rounded-full">
             {filteredMatches?.length ?? 0}/{matches.length}
           </span>

@@ -1,24 +1,26 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useSearch } from "wouter";
-import { BrandLink } from "@/components/BrandLink";
-import { ThemeToggle } from "@/components/ThemeToggle";
+import { Link } from "wouter";
 import { useGetLeagues, useGetTeams, usePredict } from "@workspace/api-client-react";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { PredictionCard } from "@/components/PredictionCard";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ChevronRight, Globe, Loader2, RefreshCw, Swords,
-  FlaskConical, Sparkles, Calendar, Target,
+  LogOut, User, ChevronDown, FlaskConical, Sparkles, Calendar, Target, Moon, Sun,
   Database
 } from "lucide-react";
 import { AiMode } from '@/components/AiMode';
 import { LeagueTable } from '@/components/LeagueTable';
 import { TodayMatches } from '@/components/TodayMatches';
+import { useTheme } from '@/context/ThemeContext';
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/context/AuthContext";
+import { OracleLogoIcon } from "@/components/OracleLogo";
 
 type Mode = "normal" | "simulation";
 type LeagueInfo = { id: string; name: string; flag: string };
 
+const BG_IMAGE_URL = `${import.meta.env.BASE_URL}images/bg-stadium.png`;
 
 export default function Home() {
   const [step, setStep] = useState<0 | 1 | 2>(0);
@@ -35,12 +37,12 @@ export default function Home() {
   const [simHomeTeam, setSimHomeTeam] = useState("");
   const [simAwayTeam, setSimAwayTeam] = useState("");
 
-  const search = useSearch();
-  const [pageTab, setPageTab] = useState<"predict" | "today" | "table" | "ai">(() =>
-    new URLSearchParams(search).get("tab") === "fixtures" ? "today" : "predict"
-  );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pageTab, setPageTab] = useState<'predict' | 'today' | 'table' | 'ai'>('predict');
   const [autoTriggerPredict, setAutoTriggerPredict] = useState(false);
 
+  const { theme, toggle } = useTheme();
+  const { user, logout } = useAuth();
 
 
   const { data: leaguesData, isLoading: loadingLeagues, isError: errorLeagues } = useGetLeagues();
@@ -150,43 +152,127 @@ export default function Home() {
     predictMutation.reset();
   };
 
+  const displayName = user?.firstName || user?.email?.split("@")[0] || "Guest";
+  const initials = displayName.slice(0, 2).toUpperCase();
 
   const simReady = !!simHomeLeague && !!simHomeTeam && !!simAwayLeague && !!simAwayTeam;
   const resultHome = mode === "simulation" ? simHomeTeam : homeTeam;
   const resultAway = mode === "simulation" ? simAwayTeam : awayTeam;
 
   return (
-    <div className="min-h-screen bg-background">
-      <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur">
-        <div className="section-wrap flex min-h-17 items-center justify-between gap-3">
-          <BrandLink />
-          <ThemeToggle />
-        </div>
-      </header>
-      <main className="section-wrap min-w-0 pb-16 pt-5 sm:pt-8">
-        <nav aria-label="Football tools" className="mb-8 grid w-full grid-cols-4 gap-1 rounded-2xl border border-border bg-muted p-1 sm:mx-auto sm:max-w-3xl">
-          {([
-            { id: "predict", icon: Target, label: "Predict", short: "Predict" },
-            { id: "today", icon: Calendar, label: "Fixtures", short: "Fixtures" },
-            { id: "table", icon: Database, label: "League table", short: "Table" },
-            { id: "ai", icon: Sparkles, label: "Musa AI", short: "AI" },
-          ] as const).map(({ id, icon: Icon, label, short }) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={pageTab === id}
-              onClick={() => setPageTab(id)}
-              className={cn(
-                "field-tab flex min-h-12 flex-col items-center justify-center gap-1 text-xs sm:flex-row sm:gap-2 sm:text-sm",
-                pageTab === id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-card hover:text-foreground"
-              )}
+    <main className="min-h-screen relative overflow-x-hidden flex flex-col pb-24">
+      {/* Background */}
+      <div className="fixed inset-0 z-0 pointer-events-none">
+        <img src={BG_IMAGE_URL} alt="" className="w-full h-full object-cover opacity-20" />
+        <div className="absolute inset-0 bg-gradient-to-b from-background via-background/85 to-background" />
+        <div className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff08_1px,transparent_1px),linear-gradient(to_bottom,#ffffff08_1px,transparent_1px)] bg-[size:32px_32px] [mask-image:radial-gradient(ellipse_60%_50%_at_50%_0%,#000_70%,transparent_100%)]" />
+      </div>
+
+      {/* Navbar */}
+      <nav className="relative z-20 w-full border-b border-border bg-background/60 backdrop-blur-xl">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center justify-between h-16">
+          <div className="flex items-center gap-3">
+            <Link href="/" className="flex items-center gap-3 group">
+              <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-gradient-to-br from-primary/25 to-primary/5 border border-primary/20 shadow-[0_0_20px_rgba(6,182,212,0.2)] group-hover:shadow-[0_0_28px_rgba(6,182,212,0.38)] transition-shadow">
+                <OracleLogoIcon size={20} />
+              </div>
+              <span className="text-xl font-display font-black tracking-tight text-foreground hidden sm:block group-hover:text-primary transition-colors">
+                MUSA <span className="text-primary">PREDICT</span>
+              </span>
+            </Link>
+            <Link
+              href="/"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-foreground/6 text-xs font-semibold transition-all border border-transparent hover:border-border sm:ml-1"
             >
-              <Icon className="size-4 shrink-0" />
-              <span className="sm:hidden">{short}</span>
-              <span className="hidden sm:inline">{label}</span>
+              <ChevronRight className="w-3 h-3 rotate-180" />
+              Home
+            </Link>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              onClick={toggle}
+              aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+              className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-foreground/5 transition-colors"
+            >
+              {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
             </button>
-          ))}
-        </nav>
+            <div className="relative">
+              <button
+                onClick={() => setMenuOpen(v => !v)}
+                className="flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-foreground/6 transition-colors"
+              >
+                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary/30 to-primary/10 border border-primary/30 flex items-center justify-center text-primary font-bold text-xs">
+                  {user?.profileImageUrl
+                    ? <img src={user.profileImageUrl} alt="" className="w-full h-full rounded-full object-cover" />
+                    : initials}
+                </div>
+                <span className="hidden sm:block text-foreground text-sm font-medium max-w-[100px] truncate">{displayName}</span>
+                <ChevronDown className="w-3.5 h-3.5 text-muted-foreground" />
+              </button>
+
+              <AnimatePresence>
+                {menuOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.95, y: -5 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.95, y: -5 }}
+                    transition={{ duration: 0.15 }}
+                     className="absolute right-0 top-full mt-2 w-52 bg-card border border-primary/20 rounded-2xl shadow-2xl overflow-hidden z-50"
+                  >
+                    <div className="px-4 py-3 border-b border-border">
+                      <p className="text-foreground font-semibold text-sm truncate">{displayName}</p>
+                      <p className="text-muted-foreground text-xs truncate">No account required</p>
+                    </div>
+                    <div className="p-1.5">
+                      <button
+                        onClick={() => { logout(); setMenuOpen(false); }}
+                        className="flex items-center gap-2.5 w-full px-3 py-2.5 text-sm text-foreground hover:text-destructive hover:bg-destructive/10 rounded-xl transition-colors"
+                      >
+                        <LogOut className="w-4 h-4" /> Sign Out
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+        </div>
+      </nav>
+
+      <div className="relative z-10 w-full max-w-7xl mx-auto flex-1 flex flex-col px-4 sm:px-6 pt-10">
+
+        {/* Tab Bar — horizontally scrollable on mobile so no tab is ever clipped */}
+        <div className="w-full mb-8 flex justify-center">
+          <div className="overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] max-w-full">
+            <div className="inline-flex items-center bg-foreground/5 border border-border rounded-2xl p-1 gap-0.5 relative min-w-max">
+              {(
+                [
+                  { id: 'predict',  icon: Target,    label: 'Predict',        short: 'Predict'  },
+                  { id: 'today',    icon: Calendar,  label: "Today's Matches", short: 'Today'   },
+                  { id: 'table',    icon: Database,  label: 'League Table',    short: 'Table'   },
+                  { id: 'ai',       icon: Sparkles,  label: 'AI Mode',        short: 'AI'       },
+                ] as const
+              ).map(({ id, icon: Icon, label, short }) => (
+                <button
+                  key={id}
+                  onClick={() => setPageTab(id)}
+                  className={cn(
+                    "relative flex items-center gap-1.5 px-3 sm:px-5 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 z-10 whitespace-nowrap",
+                    pageTab === id ? "text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {pageTab === id && (
+                    <motion.div layoutId="activeTab" className="absolute inset-0 bg-primary rounded-xl -z-10 shadow-[0_0_16px_rgba(var(--primary),0.4)]" />
+                  )}
+                  <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span className="sm:hidden">{short}</span>
+                  <span className="hidden sm:inline">{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
 
         <AnimatePresence mode="wait">
           {pageTab === 'today' && (
@@ -210,22 +296,22 @@ export default function Home() {
         {/* Header + Mode Toggle — shown on steps 0 and 1 */}
         {step !== 2 && (
           <div className="text-center mb-8">
-            <motion.h1
+            <motion.h2
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
               className="text-3xl sm:text-4xl font-display font-black text-foreground mb-4"
             >
               Match <span className="text-primary">Predictor</span>
-            </motion.h1>
+            </motion.h2>
 
             {/* Mode toggle tabs */}
             <div className="inline-flex items-center bg-foreground/5 border border-border rounded-2xl p-1 gap-1">
               <button
                 onClick={() => switchMode("normal")}
                 className={cn(
-                  "flex min-h-11 items-center gap-2 px-3 sm:px-4 rounded-xl text-sm font-semibold transition-all duration-200",
+                  "flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all duration-200",
                   mode === "normal"
-                    ? "bg-primary text-primary-foreground shadow-sm"
+                    ? "bg-primary text-primary-foreground shadow-[0_0_16px_rgba(6,182,212,0.4)]"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -235,9 +321,9 @@ export default function Home() {
               <button
                 onClick={() => switchMode("simulation")}
                 className={cn(
-                  "flex min-h-11 items-center gap-2 px-3 sm:px-4 rounded-xl text-sm font-semibold transition-all duration-200",
+                  "flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all duration-200",
                   mode === "simulation"
-                    ? "bg-primary text-primary-foreground shadow-sm"
+                    ? "bg-violet-700 text-white shadow-[0_0_16px_rgba(124,58,237,0.4)]"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -275,20 +361,20 @@ export default function Home() {
                 ) : errorLeagues ? (
                   <div className="text-center py-24 text-destructive text-sm">Failed to load leagues. Is the API server running?</div>
                 ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                     {leaguesData?.leagues.map((league) => (
-                      <button
+                      <GlassCard
                         key={league.id}
-                        type="button"
+                        interactive
                         onClick={() => handleSelectLeague(league)}
-                        className="flex min-h-28 flex-col items-start justify-between gap-3 rounded-2xl border border-border bg-card p-3.5 text-left shadow-sm transition-colors hover:border-primary/40 hover:bg-muted sm:min-h-36 sm:p-5"
+                        className="p-4 sm:p-5 flex flex-col items-center justify-center gap-3 text-center group cursor-pointer"
                       >
-                        <span className="text-2xl sm:text-3xl">{league.flag}</span>
+                        <span className="text-3xl sm:text-4xl group-hover:scale-110 transition-transform duration-200">{league.flag}</span>
                         <div>
                           <p className="font-semibold text-foreground text-sm sm:text-base leading-tight">{league.name}</p>
                           <p className="text-[10px] sm:text-xs text-muted-foreground uppercase tracking-widest mt-0.5">{league.country}</p>
                         </div>
-                      </button>
+                      </GlassCard>
                     ))}
                   </div>
                 )}
@@ -390,13 +476,13 @@ export default function Home() {
                   <button
                     onClick={handlePredict}
                     disabled={!homeTeam || !awayTeam || predictMutation.isPending}
-                    className="group relative w-full sm:w-auto px-5 sm:px-10 py-4 bg-primary text-primary-foreground font-bold text-sm rounded-xl overflow-hidden disabled:opacity-35 disabled:cursor-not-allowed shadow-sm hover:brightness-110 transition-all duration-300 tracking-wide"
+                    className="group relative px-10 py-4 bg-primary text-primary-foreground font-bold text-sm rounded-xl overflow-hidden disabled:opacity-35 disabled:cursor-not-allowed shadow-[0_0_28px_-5px_rgba(6,182,212,0.6)] hover:shadow-[0_0_40px_-2px_rgba(6,182,212,0.8)] hover:brightness-110 transition-all duration-300 tracking-wide"
                   >
                     <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/15 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
-                    <span className="relative z-10 flex items-center justify-center gap-2">
+                    <span className="relative z-10 flex items-center gap-3">
                       {predictMutation.isPending
-                        ? <><Loader2 className="w-4 h-4 animate-spin" /> Analyzing…</>
-                        : <><Target className="w-4 h-4" /> Run prediction</>}
+                        ? <><Loader2 className="w-4 h-4 animate-spin" /> Analyzing...</>
+                        : <><OracleLogoIcon size={18} /> Run Prediction Engine</>}
                     </span>
                   </button>
                 </div>
@@ -418,7 +504,7 @@ export default function Home() {
               >
                 {loadingLeagues ? (
                   <div className="flex items-center justify-center py-24">
-                    <Loader2 className="w-8 h-8 text-primary animate-spin" />
+                    <Loader2 className="w-8 h-8 text-violet-400 animate-spin" />
                   </div>
                 ) : (
                   <>
@@ -459,10 +545,10 @@ export default function Home() {
                       <button
                         onClick={handleSimulatePredict}
                         disabled={!simReady || predictMutation.isPending}
-                        className="group relative w-full sm:w-auto px-5 sm:px-10 py-4 bg-primary text-primary-foreground font-bold text-sm rounded-xl overflow-hidden disabled:opacity-35 disabled:cursor-not-allowed shadow-sm hover:brightness-110 transition-all duration-300 tracking-wide"
+                        className="group relative px-10 py-4 bg-violet-700 text-white font-bold text-sm rounded-xl overflow-hidden disabled:opacity-35 disabled:cursor-not-allowed shadow-[0_0_28px_-5px_rgba(124,58,237,0.6)] hover:shadow-[0_0_40px_-2px_rgba(124,58,237,0.8)] hover:brightness-110 transition-all duration-300 tracking-wide"
                       >
                         <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/15 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
-                        <span className="relative z-10 flex items-center justify-center gap-2">
+                        <span className="relative z-10 flex items-center gap-3">
                           {predictMutation.isPending
                             ? <><Loader2 className="w-4 h-4 animate-spin" /> Simulating...</>
                             : <><FlaskConical size={18} /> Run Simulation</>}
@@ -476,7 +562,7 @@ export default function Home() {
                       )}
                     </div>
 
-                    {predictMutation.isPending && <ScanLine />}
+                    {predictMutation.isPending && <ScanLine color="violet" />}
                     {predictMutation.isError && <ErrorBanner error={predictMutation.error} />}
                   </>
                 )}
@@ -499,6 +585,21 @@ export default function Home() {
                   awayName={resultAway}
                 />
 
+                {/* Account CTA Banner (Hidden when logged in) */}
+                {!user && (
+                  <div className="mt-8 p-6 rounded-2xl bg-gradient-to-r from-primary/10 via-slate-900 to-violet-500/10 border border-border text-center">
+                    <h3 className="text-lg font-bold text-foreground">Ready to predict?</h3>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Create a free account and get instant access to the full prediction engine.
+                    </p>
+                    <div className="mt-4 flex justify-center gap-3">
+                      <Link href="/auth" className="px-5 py-2.5 bg-primary text-primary-foreground font-semibold text-xs rounded-xl hover:brightness-110 transition-all">
+                        Create Free Account
+                      </Link>
+                    </div>
+                  </div>
+                )}
+
                 <div className="mt-10 flex justify-center">
                   <button
                     onClick={resetFlow}
@@ -513,20 +614,31 @@ export default function Home() {
           </AnimatePresence>
         </div>
         </div>
-      </main>
-    </div>
+      </div>
+
+      {menuOpen && <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />}
+
+      <style>{`
+        .custom-scrollbar::-webkit-scrollbar { width: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: rgba(255,255,255,0.02); border-radius: 8px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 8px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.15); }
+      `}</style>
+    </main>
   );
 }
 
 // ── Sub-components ─────────────────────────────────────────────────────────────
 
-function ScanLine() {
+function ScanLine({ color = "cyan" }: { color?: "cyan" | "violet" }) {
   return (
     <div className="fixed inset-0 z-50 pointer-events-none overflow-hidden">
       <div
         className={cn(
           "w-full h-0.5 absolute top-0 left-0 animate-[scan_2s_linear_infinite]",
-          "bg-primary/75"
+          color === "violet"
+            ? "bg-violet-500/80 shadow-[0_0_16px_4px_rgba(124,58,237,0.5)]"
+            : "bg-primary/80 shadow-[0_0_16px_4px_rgba(6,182,212,0.5)]"
         )}
       />
     </div>
@@ -559,16 +671,16 @@ function SimTeamCard({
 }: SimTeamCardProps) {
   const isHome = side === "home";
   const accentBorder = isHome ? "border-t-primary" : "border-t-violet-500";
-  const accentText   = isHome ? "text-primary" : "text-primary";
+  const accentText   = isHome ? "text-primary" : "text-violet-400";
   const accentBadge  = isHome
     ? "bg-primary/15 text-primary border-primary/25"
-    : "bg-primary/15 text-primary border-primary/25";
+    : "bg-violet-500/15 text-violet-400 border-violet-500/25";
   const activeTeam   = isHome
     ? "bg-primary/20 text-primary border border-primary/40"
-    : "bg-primary/20 text-primary border border-primary/40";
+    : "bg-violet-500/20 text-violet-400 border border-violet-500/40";
   const activeLeague = isHome
     ? "bg-primary/20 text-primary border-primary/40"
-    : "bg-primary/20 text-primary border-primary/40";
+    : "bg-violet-500/20 text-violet-400 border-violet-500/40";
 
   return (
     <GlassCard className={cn("p-5 border-t-2", accentBorder)}>
